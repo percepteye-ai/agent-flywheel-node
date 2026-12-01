@@ -33,8 +33,10 @@
  *   RETIRED, NEVER DESTROYED  a refusal redelivery can never fix writes the
  *                         reason into the record, renames it OUT of the retry
  *                         set under a named suffix, and NEVER unlinks it.
- *   NO BEARER CREDENTIAL ON DISK  the lease token lives only in this process's
- *                         memory. See `tokens` below.
+ *   NO BEARER CREDENTIAL IN THE OUTBOX  the lease token a redelivery uses
+ *                         lives only in this process's memory. See `tokens`
+ *                         below, and `leases.js` for the one place a lease is
+ *                         written down.
  *   ONE BAD FILE IS NOT AN OUTAGE  a poisoned or unreadable spool file is
  *                         quarantined and named; the drain carries on and the
  *                         claim behind it still happens.
@@ -276,9 +278,10 @@ export function createOutbox({
    *
    * Nothing real is lost by keeping it here. Redelivery inside THIS process
    * still has the token, and that is the only redelivery that could ever have
-   * used one: a token spooled to outlive its process is a lease the control
-   * plane's reaper has already cleared, so the report goes without it and the
-   * refusal is recorded honestly.
+   * used one: a lease that outlives its process is handed back by the next
+   * start (`leases.js`, which keeps it beside `credentials.json`, never here)
+   * or cleared by the control plane's reaper, so the report goes without it
+   * and the refusal is recorded honestly.
    */
   const tokens = new Map();
 

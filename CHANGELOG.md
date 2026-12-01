@@ -44,3 +44,17 @@ from here on.
   had stopped. The outbox now arms a background flush (the same drain, ~2 s
   later, backing off to 30 s while results stay held). A refusal a reissued
   key fixes (401, 403) is still retried in front of the next claim.
+
+- **A restart hands back the rollouts the process was running**, with the
+  Python SDK. Lease tokens lived only in memory, so a gateway that stopped
+  mid-rollout left every rollout it held claimed -- unclaimable by anyone --
+  until its lease lapsed, up to 30 minutes later, by which time many were
+  past their deadline and were retired instead of run. Each claimed lease is
+  now written down under `$PERCEPTEYE_HOME/leases/<agentId>/` (0600 in 0700
+  directories, the same record and file name as the Python SDK) and removed
+  when the rollout settles. Before its first claim, the next start abandons
+  every rollout a stopped process still held (`flywheel_crash`, so the
+  control plane requeues it at once). A lease whose holder may still be
+  running -- another live process on this host, a driver in this process,
+  another host -- is left alone; one past its deadline, or whose result is
+  already in the outbox, is dropped without a call.

@@ -128,6 +128,7 @@ import { createModelCallCounter } from "./model-calls.js";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { createLeaseJournal, leaseDir } from "./leases.js";
 import { createOutbox, outboxDir, pathSegment } from "./outbox.js";
 import { isSubagentSessionKey } from "./scope.js";
 import { percepteyeHome } from "./session.js";
@@ -328,6 +329,21 @@ export function createRolloutDriver({
     logger,
     now,
   });
+
+  /**
+   * The leases this driver holds, written down so that a restart hands back
+   * what a stopped process was running (`leases.js`). Always on, for the
+   * outbox's reason above, and resolved from `env` the same way.
+   */
+  const leases = createLeaseJournal({
+    dir: leaseDir(transport?.agentId, env),
+    outboxDir: spool?.dir ?? null,
+    logger,
+    now,
+  });
+  /** Hand back a stopped process's rollouts before the first claim, and
+   * again in front of later claims only while that could not be done. */
+  let handBackDue = true;
 
   /** sessionKey -> the rollout this session is running. */
   const inFlight = new Map();
@@ -578,6 +594,8 @@ export function createRolloutDriver({
         clearDeadline(sessionKey);
       }
       dropTrajectory(rollout);
+      // The control plane took it back; there is nothing left to hand back.
+      leases.release(rollout);
       try { modelCalls?.abandon?.(sessionKey); } catch { /* evidence cleanup */ }
       const runStarted = activeRuns.has(sessionKey);
       const runId = activeRuns.get(sessionKey) ?? undefined;
@@ -698,6 +716,7 @@ export function createRolloutDriver({
     clearDeadline(sessionKey);
     inFlight.delete(sessionKey);
     dropTrajectory(rollout);
+    leases.release(rollout);
     try {
       modelCalls?.abandon?.(sessionKey);
     } catch {
@@ -911,6 +930,16 @@ export function createRolloutDriver({
    * drains first" is a property of the code rather than of remembering.
    */
   async function claim(maxRollouts = 1) {
+    if (handBackDue) {
+      // A stopped process left these CLAIMED; given back first, so the
+      // control plane requeues them now rather than when their leases lapse.
+      try {
+        handBackDue = await leases.handBack(
+          (rollout, opts) => transport.abandon(rollout, opts));
+      } catch {
+        handBackDue = false;    // housekeeping, never a reason not to claim
+      }
+    }
     try {
       await spool.drain();
     } catch (err) {
@@ -924,6 +953,12 @@ export function createRolloutDriver({
       );
     }
     const answer = await transport.claim(maxRollouts);
+    // Written down BEFORE anything runs, so a process that stops from here
+    // on leaves what the next start hands back. Every path that settles a
+    // rollout releases it.
+    for (const rollout of Array.isArray(answer?.rollouts) ? answer.rollouts : []) {
+      leases.hold(rollout);
+    }
     // PAST ITS DEADLINE WHEN IT ARRIVED -- a backlog, a slow claim, a clock
     // that moved -- is handed straight back, in this one seam both lanes
     // claim through, rather than run on work the server has given up on.
@@ -934,6 +969,7 @@ export function createRolloutDriver({
         runnable.push(rollout);
         continue;
       }
+      leases.release(rollout);
       try {
         await transport.abandon(rollout, {
           reason: "deadline_exceeded",
@@ -1074,6 +1110,7 @@ export function createRolloutDriver({
       if (reporting.get(sessionKey) === rollout) reporting.delete(sessionKey);
       stopHeartbeat(sessionKey);
       dropTrajectory(rollout);
+      leases.release(rollout);
     }
   }
 
@@ -1213,6 +1250,8 @@ export function createRolloutDriver({
       // Spooled with the outcome before the first send, so the directory is
       // no longer the record of anything.
       dropTrajectory(rollout);
+      // Reported, or held in the outbox: settled either way.
+      leases.release(rollout);
     }
   }
 
@@ -1277,14 +1316,18 @@ export function createRolloutDriver({
   /**
    * The gateway is stopping: stop every lease renewal and deadline timer.
    * A rollout still in flight is not reported -- its run is going down with
-   * the gateway -- and its lease lapses for the control plane to requeue.
-   * Renewing it from a process that is shutting down would hold it instead.
+   * the gateway -- and the next start hands it back (`leases.js`); failing
+   * that, its lease lapses for the control plane to requeue. Renewing it from
+   * a process that is shutting down would hold it instead.
    */
   function stopTimers() {
     for (const sessionKey of [...heartbeats.keys()]) stopHeartbeat(sessionKey);
     for (const sessionKey of [...deadlines.keys()]) clearDeadline(sessionKey);
     // The outbox's background flush too: what it holds stays on disk.
     try { spool.stop?.(); } catch { /* a host's outbox, its own timers */ }
+    // What this driver still holds is now a stopped driver's, for a later
+    // start (in this process or the next) to hand back.
+    leases.close();
   }
 
   // `track` and `giveBack` are what the UNATTENDED runner needs: it does its
