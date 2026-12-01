@@ -35,9 +35,9 @@ One `npm install`. Zero runtime dependencies. It keeps running where it runs tod
      checks. Every other badge here is a hardcoded shields `/badge/`.
 
      Separately: the `tests` badge below is hardcoded and nothing checks it;
-     its 1276 was true on 2026-12-01 (it had drifted to 1267, 1243, 1213, 1203, 1012, 1001, 989, 983, 944, 862, 861, 859, 850, 829, 826, 781, 780, 773, 763, 749, 745, 729, 725, 683, 666, 633, 596, 490,
+     its 1281 was true on 2026-12-01 (it had drifted to 1276, 1267, 1243, 1213, 1203, 1012, 1001, 989, 983, 944, 862, 861, 859, 850, 829, 826, 781, 780, 773, 763, 749, 745, 729, 725, 683, 666, 633, 596, 490,
      and before that 373, while the suite grew). Re-derive with `npm test`
-     (prints "tests 1276" / "skipped 0", with the Python SDK checkout found)
+     (prints "tests 1281" / "skipped 0", with the Python SDK checkout found)
      before trusting it — the Python SDK's equivalent badge had drifted to 54
      short. -->
 [![ci](https://img.shields.io/github/actions/workflow/status/percepteye-ai/agent-flywheel-node/ci.yml?branch=main&label=ci&style=for-the-badge&logo=githubactions&logoColor=white&color=22c55e)](https://github.com/percepteye-ai/agent-flywheel-node/actions)
@@ -45,7 +45,7 @@ One `npm install`. Zero runtime dependencies. It keeps running where it runs tod
 [![node](https://img.shields.io/badge/node-%E2%89%A522.22.3-8b5cf6?style=for-the-badge&logo=nodedotjs&logoColor=white)](package.json)
 [![TypeScript](https://img.shields.io/badge/types-included-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](types/index.d.ts)
 [![runtime dependencies](https://img.shields.io/badge/runtime_deps-0-f59e0b?style=for-the-badge)](#-why-it-earns-its-place)
-[![tests](https://img.shields.io/badge/tests-1276_·_0_skips-22c55e?style=for-the-badge)](#-develop)
+[![tests](https://img.shields.io/badge/tests-1281_·_0_skips-22c55e?style=for-the-badge)](#-develop)
 [![license](https://img.shields.io/badge/license-MIT-14b8a6?style=for-the-badge)](LICENSE)
 
 <br/>
@@ -580,7 +580,7 @@ That line is real output from a live run, and it is the same format the Python S
 
 **And, in training mode, one file per rollout result the control plane has not acknowledged yet**, under `$PERCEPTEYE_HOME/outbox/<agentId>/`. The result is written there *before* the report is sent and removed the moment it lands, so a control plane that is briefly down, a key without the `rollout.report` scope, or a process killed mid-POST costs you nothing: held results are delivered before the next rollout is claimed, including by a later process over the same directory. Three things follow, worth knowing before you go looking in there:
 
-- **A file still present is work the control plane has not recorded yet.** It is retried in front of every claim, in both the attended and the unattended lane.
+- **A file still present is work the control plane has not recorded yet.** It is retried in front of every claim, in both the attended and the unattended lane, and one the control plane could not take (no connection, a 429 or 5xx) is also resent in the background within seconds, backing off to 30 s at most, whether or not anything claims.
 - **A refusal that resending cannot fix stops the retries and never deletes the file.** It is renamed under a suffix that says *which* refusal it was: `.refused-lease-lost` when the lease is gone — the commonest one, and what a 410 becomes — `.refused-contract` when this SDK itself could not carry the payload, `.refused-400` / `.refused-404` / `.refused-409` / `.refused-422` for the remaining final statuses, and `.stale` for a file that aged out. A second refusal of the same rollout gets `.refused-lease-lost.1` rather than overwriting the first. A warning names the exact path every time. Retries stop after seven days, and that file is kept too.
 - **A status this SDK does not recognise keeps retrying.** Guessing that an unrecognised failure is permanent would stop delivering work on the strength of not understanding the error, so only the statuses named above are final. `401` and `403` stay in the retry set too: a reissued key delivers them.
 - **No rollout credential is ever written there.** The rollout's lease token stays in this process's memory, because this directory is readable by the same agent the lease fences out. The one secret this package does keep under `$PERCEPTEYE_HOME` is the agent key `login` stores, in `credentials.json` (0600), and no request body this package sends ever carries a Flywheel key: one a tool printed is replaced with `pefw_[REDACTED]` before it leaves.

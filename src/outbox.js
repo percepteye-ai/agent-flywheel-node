@@ -59,6 +59,16 @@
  *                         not take for a transport failure, 429 or 5xx ends
  *                         the drain: the rest would fail the same way, each
  *                         after the client's own retries, in front of a claim.
+ *   RESENT WITHIN SECONDS  a result the control plane could not take (no
+ *                         connection, 429, 5xx) arms a
+ *                         background flush: the same drain, ~2 s later,
+ *                         backing off to 30 s while results stay held, and
+ *                         whether or not anything claims. The drain in front
+ *                         of a claim runs only when a slot is free, so with
+ *                         every slot busy a held result used to wait for a
+ *                         long rollout to finish -- past the deadline of
+ *                         whoever was waiting for it, which then recorded the
+ *                         episode as lost while the result sat on disk.
  *
  * ── WHAT IS SPOOLED ───────────────────────────────────────────────────────
  *
@@ -137,6 +147,17 @@ export const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
  * destroy the only copy of what a customer's agent actually did.
  */
 export const REDELIVERY_CANNOT_FIX = new Set([400, 404, 409, 410, 422]);
+
+/**
+ * The background flush's backoff: the first resend ~2 s after a result could
+ * not be delivered, doubling while results stay held, never more than 30 s
+ * apart, jittered so many workers do not resend in step. Short, because the
+ * usual cause is a control plane restarting for a few seconds and whoever is
+ * waiting for the result stops waiting at the rollout's deadline. The Python
+ * runner's `_OUTBOX_RETRY_BASE_S` / `_OUTBOX_RETRY_MAX_S`.
+ */
+export const FLUSH_FIRST_MS = 2_000;
+export const FLUSH_MAX_MS = 30_000;
 
 /** The digest a segment falls back to, as lowercase hex. A string that is not
  * well-formed UTF-16 (a lone surrogate) is hashed as its UTF-16 code units:
@@ -230,6 +251,16 @@ export function spoolName(rolloutId) {
  */
 export function createOutbox({
   dir, send, logger = null, now = () => Date.now(),
+  // How the background flush waits. Unref'd: a held result must never keep a
+  // process alive that is otherwise done, and what is still held when it
+  // exits is on disk for the next one.
+  flushScheduler = (callback, delayMs) => {
+    const timer = setTimeout(callback, delayMs);
+    timer.unref?.();
+    return timer;
+  },
+  flushCanceller = (timer) => clearTimeout(timer),
+  random = Math.random,
 }) {
   if (!dir) throw new Error("an outbox directory is required");
   if (typeof send !== "function") throw new Error("an outbox send is required");
@@ -262,6 +293,57 @@ export function createOutbox({
   /** Future-schema files already named once, so a drain does not warn on
    * every pass about a file it is deliberately leaving alone. */
   const named = new Set();
+
+  /**
+   * THE BACKGROUND FLUSH. A result the control plane could not take (`held`)
+   * arms one timer; when it fires, the drain runs -- the same drain a claim
+   * runs, so every rule it applies still holds -- and if anything is still
+   * held afterwards it re-arms with the delay doubled, up to `FLUSH_MAX_MS`.
+   * One timer per outbox, never one per result.
+   */
+  let flushTimer = null;
+  let flushing = false;
+  let flushFailures = 0;
+  let held = false;
+  let outbox = null;
+
+  function armFlush() {
+    if (flushTimer !== null) return;
+    const delay = Math.min(FLUSH_MAX_MS, FLUSH_FIRST_MS * 2 ** flushFailures)
+      * (0.8 + 0.4 * random());
+    try {
+      // The promise is returned for a scheduler that waits on it; a timer
+      // ignores it, and `flush` never rejects.
+      flushTimer = flushScheduler(() => flush().catch(() => {}), delay);
+    } catch {
+      flushTimer = null;    // no timer: the drain in front of a claim still runs
+    }
+  }
+
+  async function flush() {
+    flushTimer = null;
+    flushing = true;
+    held = false;
+    try {
+      await outbox.drain();
+    } catch {
+      held = true;
+    } finally {
+      flushing = false;
+    }
+    if (held) {
+      flushFailures += 1;
+      armFlush();
+    } else {
+      flushFailures = 0;
+    }
+  }
+
+  /** A result is held for retry: make sure a flush is coming. */
+  function markHeld() {
+    held = true;
+    if (!flushing) armFlush();
+  }
 
   const warn = (message) => {
     // A logger is the host's, and a host that throws from one must not be able
@@ -549,6 +631,11 @@ export function createOutbox({
       // Nothing durable holds it, so nothing will redeliver it: the token
       // would only outlive its use.
       if (!durable && !retire) tokens.delete(rolloutId);
+      // Only a control plane that could not TAKE it (no connection, 429,
+      // 5xx) is worth resending within seconds. A refusal a reissued key
+      // fixes (401, 403) waits for the drain in front of a claim, as before:
+      // resending it twice a minute would only be load.
+      if (durable && !retire && outage(err)) markHeld();
       warn(
         retire
           ? `[agent-flywheel] the control plane refused rollout ${rolloutId}'s ` +
@@ -556,7 +643,8 @@ export function createOutbox({
             `change that, so it will not be retried. The result is kept at ${kept}.`
           : `[agent-flywheel] rollout ${rolloutId}'s result could not be ` +
             `delivered (${err?.message ?? err}); it is held at ${kept} and will ` +
-            `be resent before the next claim.`,
+            `be resent${outage(err) ? " within seconds and" : ""} before the ` +
+            `next claim.`,
       );
       return { delivered: false, outage: !retire && outage(err) };
     }
@@ -580,17 +668,29 @@ export function createOutbox({
     }
   }
 
-  return {
+  outbox = {
     /** Exposed for diagnostics and for the tests that pin this lane. */
     dir,
     get holding() { return busy.size; },
+
+    /**
+     * Cancel a pending background flush (the host is stopping). What is held
+     * stays on disk; the next result that cannot be delivered, or the next
+     * process over this directory, sends it.
+     */
+    stop() {
+      if (flushTimer === null) return;
+      try { flushCanceller(flushTimer); } catch { /* a timer that is gone */ }
+      flushTimer = null;
+    },
 
     /**
      * Deliver this outcome, or record it durably and say so OUT LOUD.
      *
      * THE ONLY WAY A RESULT LEAVES THIS SDK. Returns whether the control plane
      * acknowledged it; `false` means the outcome is on disk, named in a
-     * warning, and will be retried before the next claim.
+     * warning, and will be resent by the background flush and before the
+     * next claim.
      *
      * NEVER THROWS, and its caller depends on that: `onAgentEnd` runs inside a
      * host hook, and an exception escaping the delivery path is how the
@@ -688,8 +788,9 @@ export function createOutbox({
      * still happens. What DOES stop a pass is an outage -- the control plane
      * not taking results at all (no connection, 429, 5xx) -- because then
      * every file behind it would fail the same way; they wait for the next
-     * claim. A file another process has claimed is skipped, and a future
-     * SDK's file is left where it is.
+     * flush (`armFlush`) or claim, whichever comes first. A file another
+     * process has claimed is skipped, and a future SDK's file is left where
+     * it is.
      */
     async drain() {
       let names;
@@ -770,7 +871,7 @@ export function createOutbox({
           // client's own retries, in front of the claim this runs before.
           warn(
             "[agent-flywheel] the control plane is not taking results right " +
-            "now; the rest of the held results wait for the next claim.",
+            "now; the rest of the held results wait for the next flush.",
           );
           break;
         }
@@ -778,4 +879,5 @@ export function createOutbox({
       return delivered;
     },
   };
+  return outbox;
 }

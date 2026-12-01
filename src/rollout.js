@@ -919,7 +919,8 @@ export function createRolloutDriver({
       // local outbox, which is a different thing to go and look at.
       logger?.warn?.(
         `[agent-flywheel] the outbox drain failed (${err?.message ?? err}); ` +
-        `held results stay on disk and are retried before the next claim.`,
+        `held results stay on disk and are retried by the background flush ` +
+        `and before the next claim.`,
       );
     }
     const answer = await transport.claim(maxRollouts);
@@ -1282,6 +1283,8 @@ export function createRolloutDriver({
   function stopTimers() {
     for (const sessionKey of [...heartbeats.keys()]) stopHeartbeat(sessionKey);
     for (const sessionKey of [...deadlines.keys()]) clearDeadline(sessionKey);
+    // The outbox's background flush too: what it holds stays on disk.
+    try { spool.stop?.(); } catch { /* a host's outbox, its own timers */ }
   }
 
   // `track` and `giveBack` are what the UNATTENDED runner needs: it does its

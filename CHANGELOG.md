@@ -33,3 +33,14 @@ from here on.
 - **`CUSTOMER_CONTRACT_VERSION` is 1.58.0**, with the Python SDK. 1.55.0-1.57.0
   add only response fields this SDK already passes through as returned; 1.58.0
   adds a model selection's `base_treatment` and the refusal above.
+
+### Fixed
+
+- **A result the control plane could not take is resent within seconds,
+  whether or not anything claims**, with the Python SDK. A held result went
+  out only in front of the next claim, so with every slot busy it waited for
+  a long rollout to finish, and a result that finished near its deadline
+  while the control plane restarted landed after whoever was waiting for it
+  had stopped. The outbox now arms a background flush (the same drain, ~2 s
+  later, backing off to 30 s while results stay held). A refusal a reissued
+  key fixes (401, 403) is still retried in front of the next claim.
