@@ -334,8 +334,12 @@ describe("flywheel().serve(): training rollouts through the one rollout lane", (
         seenTurn = t;
         assert.equal(t.input, "close ticket 7");
         assert.equal(t.rolloutId, "r1");
-        assert.deepEqual(t.model, {
-          baseURL: `${cp.base}/llm/r1/v1`, apiKey: "rk_r1", model: "policy",
+        // The rollout's gateway, reached through the local relay that rides
+        // out a Mission Control restart (gateway-relay.js): the calls below
+        // arrive at `${cp.base}/llm/r1/v1` (cp.seen.llm / cp.seen.hosted).
+        assert.match(t.model.baseURL, /^http:\/\/127\.0\.0\.1:\d+\/r\/[\w-]+$/);
+        assert.deepEqual({ ...t.model, baseURL: null }, {
+          baseURL: null, apiKey: "rk_r1", model: "policy",
         });
         for (let i = 0; i < 2; i += 1) {
           await fetch(`${t.model.baseURL}/chat/completions`, {

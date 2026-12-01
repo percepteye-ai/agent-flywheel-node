@@ -230,7 +230,8 @@ export function flywheel(options = {}, env = process.env) {
       const model = await resolveModel(ctx);
       // The GATEWAY is watched, whatever the agent was handed: a call that
       // bypasses it is exactly the one the count must not include.
-      const watched = modelCalls.watch(rollout.llmUrl, { sessionKey, runId });
+      const watched = modelCalls.watch(
+        handle?.rollouts?.addressOf?.(rollout) ?? rollout.llmUrl, { sessionKey, runId });
       try {
         const turn = makeTurn({
           input, ctx, model, prompt: null, signal: controller.signal, rolloutId,

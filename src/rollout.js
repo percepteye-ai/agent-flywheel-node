@@ -113,6 +113,7 @@
  *   CONSUMER  `claim` drains the outbox before every claim, in BOTH lanes --
  *             which is why `unattended.js` has no transport of its own.
  */
+import { createGatewayRelay } from "./gateway-relay.js";
 import { GET_A_KEY } from "./config.js";
 import {
   applyDeclaration,
@@ -293,8 +294,15 @@ export function createRolloutDriver({
   // How many rollouts this worker runs at once, across BOTH lanes: what
   // registration declares (`concurrency`). See `reserve`.
   concurrency = 1,
+  // How a rollout reaches its gateway: through this local relay, which rides
+  // out a Mission Control restart (`gateway-relay.js`). Started here; until
+  // it is listening, or switched off, a rollout uses its own address.
+  gatewayRelay = createGatewayRelay({ env }),
 }) {
   if (!transport) throw new ConfigurationError("a transport is required");
+  gatewayRelay?.start?.().catch?.((err) => {
+    logger?.warn?.(`[agent-flywheel] the gateway relay did not start (${err?.message ?? err}); rollouts use their gateway directly.`);
+  });
   if (typeof enqueue !== "function") {
     throw new ConfigurationError("an enqueue function is required");
   }
@@ -451,10 +459,11 @@ export function createRolloutDriver({
       routed = rollout;
       return { providerOverride: PROVIDER_ID, modelOverride: ROLLOUT_MODEL };
     },
-    /** The provider's address: the routed rollout's gateway, verbatim. */
+    /** The provider's address: the routed rollout's gateway, through the
+     *  relay (`addressOf`). */
     normalizeTransport(ctx) {
       if (ctx?.provider !== PROVIDER_ID || !live(routed)) return undefined;
-      return { api: PROVIDER_TRANSPORT_API, baseUrl: routed.llmUrl };
+      return { api: PROVIDER_TRANSPORT_API, baseUrl: addressOf(routed) };
     },
     /** The provider's credential: the routed rollout's own key. */
     resolveSyntheticAuth(ctx) {
@@ -464,6 +473,16 @@ export function createRolloutDriver({
       return { apiKey: routed.apiKey, source: ROLLOUT_KEY_ORIGIN, mode: "api-key" };
     },
   };
+
+  /** THE address a rollout's agent reaches its gateway by -- the relay's,
+   *  answering only while the rollout is in flight -- so the provider's
+   *  transport and the model-call witness name the same one. */
+  function addressOf(rollout) {
+    if (!rollout?.llmUrl) return rollout?.llmUrl;
+    return gatewayRelay?.addressFor
+      ? gatewayRelay.addressFor(rollout, () => live(rollout))
+      : rollout.llmUrl;
+  }
 
   function stopHeartbeat(sessionKey) {
     const state = heartbeats.get(sessionKey);
@@ -1272,6 +1291,7 @@ export function createRolloutDriver({
   return {
     onSessionStart, onAgentEnd, onSessionEnd, onBeforeAgentRun,
     onBeforeToolCall, rolloutFor, route, trajectoryDirFor, reserve, release,
+    addressOf,
     stopTimers,
     onModelCallStarted, onModelCallEnded, onSubagentSpawned,
     inFlight, track, giveBack, heartbeats, activeRuns, blockNextRun,
