@@ -5,7 +5,7 @@ version number in the same release as the Python SDK, `agent-flywheel`, whose
 CHANGELOG.md is the full history; this file records the Node SDK's own entries
 from here on.
 
-## Unreleased
+## 0.6.0
 
 ### Added
 
