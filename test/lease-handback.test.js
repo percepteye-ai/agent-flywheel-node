@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { LeaseLost, TransportError } from "../src/errors.js";
 import { LEASE_SCHEMA, leaseDir, leaseFileName } from "../src/leases.js";
@@ -83,7 +83,7 @@ describe("a restart hands back what a stopped process held", () => {
   it("a killed gateway's rollout goes back, with its own lease, before the next claim", async () => {
     const home = testHome();
     const child = spawn(process.execPath, ["--input-type=module", "-e", `
-      import { createRolloutDriver } from ${JSON.stringify(ROLLOUT_JS)};
+      import { createRolloutDriver } from ${JSON.stringify(pathToFileURL(ROLLOUT_JS).href)};
       const driver = createRolloutDriver({
         env: { PERCEPTEYE_HOME: ${JSON.stringify(home)} },
         transport: {
@@ -142,7 +142,11 @@ describe("a restart hands back what a stopped process held", () => {
     const driver = driverFor(home, p);
     await driver.onSessionStart({ sessionKey: "s1" });
     assert.ok(await driver.onAgentEnd(ANSWERED, { sessionKey: "s1" }));
-    assert.deepEqual(seen, { file: 0o600, dir: 0o700, token: "lt_r1" });
+    // Windows has no POSIX modes (as test/credentials-store.test.js): there
+    // the lease is still written, read back and removed.
+    assert.deepEqual(seen, process.platform === "win32"
+      ? { file: seen.file, dir: seen.dir, token: "lt_r1" }
+      : { file: 0o600, dir: 0o700, token: "lt_r1" });
     assert.deepEqual(leaseFiles(home), [], "a settled rollout's lease was left behind");
     driver.stopTimers();
   });
