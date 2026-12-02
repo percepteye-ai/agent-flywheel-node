@@ -288,8 +288,8 @@ describe("the developer-path guard itself", () => {
 
   it("catches a real developer path, however it is quoted", () => {
     for (const leak of [
-      '"/Users/srini/Projects/agent-flywheel/src"',
-      "  /home/srini/ranger_training/x",
+      '"/Users/dana/Projects/agent-flywheel/src"',
+      "  /home/erin/training/x",
       "path=/home/alice/outbox/",
       "(/Users/bob/Desktop/)",
       "C:\\Users\\carol\\dev",
