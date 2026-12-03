@@ -162,12 +162,31 @@ export async function readCapped(response, limit) {
 }
 
 async function detail(response) {
+  return (await refusalOf(response)).message;
+}
+
+/**
+ * A refusal's answer, read once: its message (``detail``'s rendering) and,
+ * when it is a JSON object, the object itself (``TransportError.body``).
+ */
+async function refusalOf(response) {
   let text = "";
   try {
     text = await readCapped(response, MAX_ERROR_BODY_BYTES);
   } catch {
-    return "";
+    return { message: "", body: null };
   }
+  let parsed = null;
+  try {
+    const candidate = JSON.parse(text);
+    if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+      parsed = candidate;
+    }
+  } catch { /* not JSON: the text is the message */ }
+  return { message: renderDetail(text), body: parsed };
+}
+
+function renderDetail(text) {
   try {
     const body = JSON.parse(text);
     if (body && typeof body === "object" && !Array.isArray(body)) {
@@ -418,9 +437,10 @@ export class ControlPlaneClient {
           // 422 (these bytes are refused forever) from a 401 (a reissued key
           // delivers them), and the difference decides whether the file stays
           // in the retry set. See `outbox.js:REDELIVERY_CANNOT_FIX`.
+          const refusal = await refusalOf(response);
           throw new TransportError(
-            `${method} ${path} -> HTTP ${status}: ${await detail(response)}`,
-            { statusCode: status, ambiguous },
+            `${method} ${path} -> HTTP ${status}: ${refusal.message}`,
+            { statusCode: status, ambiguous, body: refusal.body },
           );
         }
 

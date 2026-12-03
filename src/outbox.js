@@ -151,6 +151,22 @@ export const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 export const REDELIVERY_CANNOT_FIX = new Set([400, 404, 409, 410, 422]);
 
 /**
+ * Did the control plane KEEP this result as a late report? A run cancelled
+ * under the agent (or a rollout already closed) answers its results
+ * `409 {"error": "late_report", "recorded": true}`: the work is on the row, it
+ * just did not count. A DELIVERED outcome, never a refusal -- not retired as
+ * `refused-409`, not warned about as one. `recorded: false` (the row's cap was
+ * reached) stays a refusal. Python's `_recorded_late_report` is the same rule.
+ */
+export function recordedLateReport(err) {
+  if (err?.statusCode !== 409) return false;
+  const body = err?.body;
+  const fields = body && typeof body.detail === "object" && body.detail !== null
+    ? body.detail : body;
+  return fields?.error === "late_report" && fields?.recorded === true;
+}
+
+/**
  * The background flush's backoff: the first resend ~2 s after a result could
  * not be delivered, doubling while results stay held, never more than 30 s
  * apart, jittered so many workers do not resend in step. Short, because the
@@ -628,6 +644,11 @@ export function createOutbox({
         record.output,
       );
     } catch (err) {
+      if (recordedLateReport(err)) {
+        // DELIVERED: kept on the row as a late report. Nothing to resend.
+        settle(path, record, { delivered: true, retire: null });
+        return { delivered: true, outage: false };
+      }
       record.last_error = `${err?.name ?? "Error"}: ${err?.message ?? err}`;
       const retire = retirementFor(err);
       const kept = settle(path, record, { delivered: false, retire });

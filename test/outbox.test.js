@@ -843,3 +843,58 @@ describe("every id is a file name (ND-H16)", () => {
     assert.deepEqual(listing(now), ["r-1.json"], "the held result was orphaned");
   });
 });
+
+describe("a recorded late report is DELIVERED, never a refusal", () => {
+  const late = (recorded) => new TransportError(
+    "POST /rollouts/r-1/result -> HTTP 409: kept as a late report and not counted",
+    { statusCode: 409, body: { detail: {
+      error: "late_report", recorded,
+      detail: "rollout was abandoned (cancelled); kept as a late report and not counted",
+    } } },
+  );
+
+  it("settles a late report the control plane kept as delivered", async () => {
+    // A run cancelled under the agent answers every result it was still owed
+    // this way (τ³ 2b732c55, 2026-12-02). Mutation: retire it as refused-409
+    // (delivered false, a refused file left behind, red).
+    const dir = tmp();
+    const warns = [];
+    const outbox = createOutbox({
+      dir, logger: { warn: (m) => warns.push(String(m)) },
+      send: async () => { throw late(true); },
+    });
+    assert.equal(await outbox.deliver(ROLLOUT, OUTPUT), true);
+    assert.deepEqual(listing(dir).filter((n) => n.includes("refused")), []);
+    assert.deepEqual(retryable(dir), []);
+    assert.ok(!warns.some((w) => w.includes("refused")), warns.join(" | "));
+  });
+
+  it("keeps a late report the row could NOT keep as a refusal", async () => {
+    // `recorded: false`: dropped past the row's cap. Mutation: ignore
+    // `recorded` (delivered, red).
+    const dir = tmp();
+    const outbox = createOutbox({
+      dir, logger: { warn: () => {} }, send: async () => { throw late(false); },
+    });
+    assert.equal(await outbox.deliver(ROLLOUT, OUTPUT), false);
+    assert.ok(listing(dir).includes(`${spoolName("r-1")}.refused-409`));
+  });
+
+  it("reads the refusal's body off the error the HTTP client raises", async () => {
+    // The client must carry the answer's JSON object as `body`. Mutation:
+    // drop `body` from the terminal 4xx error (null, red).
+    const { ControlPlaneClient } = await import("../src/http.js");
+    const answer = { detail: { error: "late_report", recorded: true, detail: "kept" } };
+    const client = new ControlPlaneClient("http://cp.invalid", "pfk_test", {
+      maxAttempts: 1,
+      fetchImpl: async () => new Response(JSON.stringify(answer), {
+        status: 409, headers: { "content-type": "application/json" },
+      }),
+    });
+    await assert.rejects(client.request("POST", "/x", { json: {} }), (err) => {
+      assert.equal(err.statusCode, 409);
+      assert.deepEqual(err.body, answer);
+      return true;
+    });
+  });
+});

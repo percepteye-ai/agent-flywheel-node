@@ -28,12 +28,19 @@ export class TransportError extends Error {
    * refused (a 4xx, or a 503 saying it was not handled). Only the client
    * knows, because only it saw every attempt; a caller about to tell someone
    * "that did not happen" asks this. Python spells it `ambiguous` too.
+   *
+   * `body` is the control plane's answer, parsed, when it answered with a
+   * JSON object (`null` otherwise): what a caller reads a refusal's own fields
+   * from -- a `late_report`'s `recorded` above all -- instead of parsing the
+   * message. Python spells it `body` too.
    */
   constructor(message, options) {
     super(message, options);
     this.name = "TransportError";
     this.statusCode = options?.statusCode ?? null;
     this.ambiguous = options?.ambiguous === true;
+    this.body = options?.body && typeof options.body === "object"
+      && !Array.isArray(options.body) ? options.body : null;
   }
 }
 
