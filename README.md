@@ -35,7 +35,7 @@ One `npm install`. Zero runtime dependencies. It keeps running where it runs tod
      checks. Every other badge here is a hardcoded shields `/badge/`.
 
      Separately: the `tests` badge below is hardcoded and nothing checks it;
-     its 1293 was true on 2026-12-03 (it had drifted to 1287, 1281, 1276, 1267, 1243, 1213, 1203, 1012, 1001, 989, 983, 944, 862, 861, 859, 850, 829, 826, 781, 780, 773, 763, 749, 745, 729, 725, 683, 666, 633, 596, 490,
+     its 1293 was true on 2026-12-03 (it had drifted to 1290, 1287, 1281, 1276, 1267, 1243, 1213, 1203, 1012, 1001, 989, 983, 944, 862, 861, 859, 850, 829, 826, 781, 780, 773, 763, 749, 745, 729, 725, 683, 666, 633, 596, 490,
      and before that 373, while the suite grew). Re-derive with `npm test`
      (prints "tests 1293" / "skipped 0", with the Python SDK checkout found)
      before trusting it — the Python SDK's equivalent badge had drifted to 54
