@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 
 import { pythonJson } from "./declaration.js";
+import { MAX_BACKOFF_MS } from "./http.js";
 import { TransportError } from "./errors.js";
 import { isLowerSha256 } from "./execution-identity.js";
 import {
@@ -479,11 +480,23 @@ export class AttachTransport {
     if (this.agentExecutionSha256 !== null) {
       jsonBody.agent_execution_sha256 = this.agentExecutionSha256;
     }
-    const body = await this._c.request("POST", "/rollouts/claim", {
-      jsonBody,
-      idempotencyKey: crypto.randomUUID(),
-      timeoutMs: this.waitMs + 10_000,
-    });
+    let body;
+    try {
+      body = await this._c.request("POST", "/rollouts/claim", {
+        jsonBody,
+        idempotencyKey: crypto.randomUUID(),
+        timeoutMs: this.waitMs + 10_000,
+        retryRateLimited: false,
+      });
+    } catch (err) {
+      if (!(err instanceof TransportError) || err.statusCode !== 429) throw err;
+      // BACKPRESSURE, not a failure: the control plane holds this agent's
+      // width at what the serving model's live load allows (Mission Control
+      // `serving_backpressure`) or at its claim rate. No work now; come back
+      // after the server's jittered backoff. Never retried in place and
+      // never a refusal that brakes claiming. Python's `claim_backoff_ms`.
+      return { rollouts: [], pollAfterMs: claimBackoffMs(err) };
+    }
     const raw = body.rollouts || [];
     const pollAfter = typeof body.poll_after_ms === "number"
       && Number.isFinite(body.poll_after_ms)
@@ -729,4 +742,23 @@ export class AttachTransport {
     });
   }
 
+}
+
+/** A claim answered 429 with no usable backoff waits this long: an empty
+ * claim's own `pollAfterMs` fallback. */
+const CLAIM_BACKOFF_FALLBACK_MS = 1000;
+
+/**
+ * How long a claim answered 429 waits: the body's `detail.poll_after_ms`
+ * (the server's jittered window, exact to the millisecond), else its
+ * `Retry-After`, each capped as every backoff is (`MAX_BACKOFF_MS`).
+ * Python's `claim_backoff_ms`.
+ */
+export function claimBackoffMs(err) {
+  const hint = err?.body?.detail?.poll_after_ms;
+  if (typeof hint === "number" && Number.isFinite(hint) && hint > 0) {
+    return Math.trunc(Math.min(hint, MAX_BACKOFF_MS));
+  }
+  if (typeof err?.retryAfterMs === "number") return Math.trunc(err.retryAfterMs);
+  return CLAIM_BACKOFF_FALLBACK_MS;
 }

@@ -5,6 +5,19 @@ version number in the same release as the Python SDK, `agent-flywheel`, whose
 CHANGELOG.md is the full history; this file records the Node SDK's own entries
 from here on.
 
+## 0.6.2
+
+### Changed
+
+- **A 429 on claim is an empty batch with the server's window**
+  (`transport.claim`). Mission Control holds an agent's running episodes at
+  what the serving model's live load allows and answers a claim over that
+  width `429` with a jittered `Retry-After` and the exact window as
+  `detail.poll_after_ms`. The claim returns no work at once
+  (`pollAfterMs` = that window, capped at `MAX_BACKOFF_MS`); before, the
+  client retried it in place. Never counted toward the delivery brake.
+  Backward-compatible. Same rule as the Python SDK's 0.6.2.
+
 ## 0.6.1
 
 ### Fixed

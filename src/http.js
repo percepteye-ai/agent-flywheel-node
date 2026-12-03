@@ -292,7 +292,7 @@ export class ControlPlaneClient {
   async request(method, path, opts = {}) {
     const {
       jsonBody, idempotencyKey, timeoutMs, retryIfAmbiguous = true,
-      headers: requestHeaders = null,
+      headers: requestHeaders = null, retryRateLimited = true,
     } = opts;
     const url = `${this.baseUrl}${path}`;
     const headers = { ...this._headers };
@@ -415,6 +415,20 @@ export class ControlPlaneClient {
             (location ? ` (it redirects to ${cut(location)})` : ""),
             { statusCode: status, ambiguous },
           );
+        }
+
+        // A caller with better to do than sleep here (the claim loop
+        // harvests finished rollouts while it waits) gets the 429 AT ONCE
+        // with the server's own backoff, never retried in place. Python's
+        // `retry_rate_limited=False`.
+        if (status === 429 && !retryRateLimited) {
+          const refusal = await refusalOf(response);
+          const error = new TransportError(
+            `${method} ${path} -> HTTP 429: ${refusal.message}`,
+            { statusCode: 429, ambiguous, body: refusal.body },
+          );
+          error.retryAfterMs = retryAfterMs(response);
+          throw error;
         }
 
         // 429 retries EVEN WHEN ambiguous retries are off: it is the server
