@@ -5,6 +5,25 @@ version number in the same release as the Python SDK, `agent-flywheel`, whose
 CHANGELOG.md is the full history; this file records the Node SDK's own entries
 from here on.
 
+## 0.6.1
+
+### Fixed
+
+- **A result the control plane kept as a late report is delivered, never a
+  refusal.** A run cancelled under the agent answers every result it was
+  still owed `409 {"error": "late_report", "recorded": true}`: kept on the
+  row, not counted. The outbox retired each as `*.refused-409` and warned that
+  it was refused; it now settles it as delivered (`outbox.recordedLateReport`,
+  the Python SDK's rule). A late report the row could not keep (`recorded:
+  false`) stays a refusal. This SDK has no stop-claiming brake, so the Python
+  SDK's 0.6.1 brake fix has no counterpart here.
+
+### Added
+
+- **`TransportError.body`**: the control plane's answer, parsed, when it
+  answered a refusal with a JSON object; `null` otherwise. Python spells it
+  `body` too.
+
 ## 0.6.0
 
 ### Added
