@@ -153,3 +153,38 @@ test("Mission Control's JSON is never read as its absence", () => {
   assert.equal(missionControlAbsent(502, Buffer.from(MC_502[2]), "application/json"), false);
   assert.equal(missionControlAbsent(500, Buffer.from("x"), "text/html"), false);
 });
+
+test("an agent that hangs up first costs nothing: no error escapes, the relay serves on", async () => {
+  // The episode's own call timeout fires before a slow gateway answers; the
+  // relay then writes to a closed socket (the Python SDK's
+  // test_an_agent_that_hangs_up_first..., in unison).
+  const slow = createServer((req, res) => {
+    setTimeout(() => {
+      try { res.writeHead(200, { "content-type": "application/json" }); res.end("x".repeat(65536)); } catch { /* */ }
+    }, 300);
+  });
+  await new Promise((r) => slow.listen(0, "127.0.0.1", r));
+  const up = { url: `http://127.0.0.1:${slow.address().port}/api/flywheel/v1/rollouts/rl_x` };
+  const { relay, address } = await relayFor(up);
+  const escaped = [];
+  const onErr = (e) => escaped.push(e);
+  process.on("uncaughtException", onErr);
+  const logged = [];
+  const origErr = console.error, origWarn = console.warn;
+  console.error = (...a) => logged.push(a.join(" "));
+  console.warn = (...a) => logged.push(a.join(" "));
+  try {
+    const ctl = new AbortController();
+    const call = fetch(`${address}/chat/completions`, { method: "POST", body: "{}", signal: ctl.signal });
+    setTimeout(() => ctl.abort(), 100);
+    await assert.rejects(call);
+    await new Promise((r) => setTimeout(r, 600));
+    assert.deepEqual(escaped, []);
+    assert.ok(logged.every((l) => !/EPIPE|ECONNRESET|Error/.test(l)), logged.join("\n"));
+  } finally {
+    console.error = origErr; console.warn = origWarn;
+    process.off("uncaughtException", onErr);
+    relay.close?.();
+    await new Promise((r) => slow.close(() => r()));
+  }
+});

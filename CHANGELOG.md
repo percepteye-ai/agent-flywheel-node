@@ -5,6 +5,15 @@ version number in the same release as the Python SDK, `agent-flywheel`, whose
 CHANGELOG.md is the full history; this file records the Node SDK's own entries
 from here on.
 
+## 0.6.3
+
+### Fixed
+
+- **An agent that hangs up before a slow gateway answers costs one quiet
+  line, not a traceback** (in unison with the Python SDK, whose relay printed
+  a `BrokenPipeError` traceback per request: τ³, 2026-12-03). The Node relay
+  already let these pass silently; a test now holds it to that.
+
 ## 0.6.2
 
 ### Changed
