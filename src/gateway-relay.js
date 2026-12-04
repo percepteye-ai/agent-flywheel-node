@@ -114,10 +114,11 @@ export function createGatewayRelay({
     return Buffer.concat(chunks);
   }
 
-  function forward(target, method, headers, body) {
+  function forward(target, method, headers, body, signal) {
     return new Promise((resolve, reject) => {
       const send = target.protocol === "https:" ? httpsRequest : httpRequest;
-      const req = send(target, { method, headers, timeout: CONNECT_TIMEOUT_MS }, resolve);
+      const req = send(target, { method, headers, timeout: CONNECT_TIMEOUT_MS, signal },
+        resolve);
       req.on("socket", (s) => s.once("connect", () => req.setTimeout(0)));
       req.on("timeout", () => req.destroy(new Error("connect timed out")));
       req.on("error", reject);
@@ -141,6 +142,14 @@ export function createGatewayRelay({
     }
     headers.host = target.host;
     if (body.length) headers["content-length"] = String(body.length);
+    // AN AGENT THAT HANGS UP ends the call. The relay waits on the gateway
+    // without a timeout (a generation takes as long as it takes), so a call
+    // the gateway never answers, whose agent had already given up on it,
+    // held the agent's socket and the gateway's for the life of the process:
+    // a descriptor leak, one hung call at a time, until every new episode
+    // failed with EMFILE (tau3-po-agent, 2026-12-04: 1,013 of 1,024).
+    const gone = new AbortController();
+    res.once("close", () => { if (!res.writableFinished) gone.abort(); });
     let giveUpAt = now() + restartWindowMs;
     if (route.deadlineMs !== null) giveUpAt = Math.min(giveUpAt, route.deadlineMs);
     let wait = FIRST_WAIT_MS;
@@ -148,8 +157,9 @@ export function createGatewayRelay({
     for (;;) {
       let upstreamRes = null;
       try {
-        upstreamRes = await forward(target, req.method, headers, body);
+        upstreamRes = await forward(target, req.method, headers, body, gone.signal);
       } catch (err) {
+        if (gone.signal.aborted) return;   // the agent hung up: nobody to answer
         last = { status: 502, type: "application/json", data: Buffer.from(JSON.stringify({
           error: "gateway_unreachable",
           detail: `the rollout's gateway did not answer: ${err?.message ?? err}`,
@@ -158,7 +168,11 @@ export function createGatewayRelay({
       if (upstreamRes) {
         const type = upstreamRes.headers["content-type"] ?? "";
         if (RETRY_STATUSES.has(upstreamRes.statusCode)) {
-          const data = await readBody(upstreamRes);
+          let data;
+          try { data = await readBody(upstreamRes); } catch (err) {
+            if (gone.signal.aborted) return;
+            throw err;
+          }
           if (!missionControlAbsent(upstreamRes.statusCode, data, type)) {
             return send(res, upstreamRes.statusCode, upstreamRes.headers, data);
           }
@@ -174,6 +188,7 @@ export function createGatewayRelay({
           return;
         }
       }
+      if (gone.signal.aborted) return;
       if (now() + wait > giveUpAt) {
         return send(res, last.status, { "content-type": last.type }, last.data);
       }

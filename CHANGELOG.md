@@ -5,6 +5,27 @@ version number in the same release as the Python SDK, `agent-flywheel`, whose
 CHANGELOG.md is the full history; this file records the Node SDK's own entries
 from here on.
 
+## 0.6.4
+
+Folds in 0.6.3 (never tagged), in unison with the Python SDK.
+
+### Fixed
+
+- **An agent that hangs up on a gateway that never answers no longer leaks
+  descriptors.** The relay waits on the gateway without a timeout, and when
+  the agent gave up on the call (its own timeout, or its episode ended) the
+  relay kept both sockets open for the life of the process. Found looking
+  for why tau3-po-agent (Python SDK 0.6.1) reached 1,013 of 1,024
+  descriptors and then failed 96 episodes with `Too many open files`;
+  reproduced here as 2 descriptors held per hung-up call. The relay now
+  aborts the gateway call the moment the agent's side closes.
+
+### Added
+
+- **Every heartbeat carries a `process` gauge** (`open_fds`, `fd_limit`,
+  `threads`, each where the platform can read it), and the SDK warns when
+  open descriptors pass 80% of the limit.
+
 ## 0.6.3
 
 ### Fixed

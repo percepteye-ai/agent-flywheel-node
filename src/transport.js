@@ -15,6 +15,7 @@
  * customer's agent opens every connection.
  */
 import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 
 import { pythonJson } from "./declaration.js";
 import { MAX_BACKOFF_MS } from "./http.js";
@@ -29,6 +30,44 @@ import {
   rolloutOutputToWire, turnFeedback,
   rolloutRequestFromWire, rulebookReceiptFromWire, rulebookRequestToWire,
 } from "./wire.js";
+
+/** The share of this process's descriptor limit past which every beat warns. */
+export const DESCRIPTORS_HIGH_SHARE = 0.8;
+
+/**
+ * This serving process's open descriptors, its descriptor limit and its thread
+ * count, as each beat reports them (`process` on `POST
+ * /rollouts/{id}/heartbeat`): the warning that comes before EMFILE.
+ * tau3-po-agent, 2026-12-04, reached 1,013 of 1,024 open descriptors in 35 h,
+ * then 96 episodes died with "Too many open files" and nothing had said it
+ * was coming. A gauge this platform cannot read is left out. Same keys as the
+ * Python SDK's `process_gauges`.
+ */
+export function processGauges() {
+  const out = {};
+  for (const dir of ["/proc/self/fd", "/dev/fd"]) {
+    try { out.open_fds = Math.max(0, readdirSync(dir).length - 1); break; } catch { /* next */ }
+  }
+  try {
+    const limits = readFileSync("/proc/self/limits", "utf8");
+    const soft = /^Max open files\s+(\d+)/m.exec(limits);
+    if (soft) out.fd_limit = Number(soft[1]);
+  } catch { /* not Linux */ }
+  try {
+    const threads = /^Threads:\s+(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"));
+    if (threads) out.threads = Number(threads[1]);
+  } catch { /* not Linux */ }
+  return out;
+}
+
+function warnIfDescriptorsHigh(g) {
+  if (g.open_fds !== undefined && g.fd_limit
+      && g.open_fds >= DESCRIPTORS_HIGH_SHARE * g.fd_limit) {
+    console.warn(`agent-flywheel: this process holds ${g.open_fds} open descriptors `
+      + `of its limit of ${g.fd_limit}; at the limit every new episode fails `
+      + "with 'Too many open files'");
+  }
+}
 
 /**
  * `json.dumps(value, sort_keys=True)`, in JavaScript -- for STRINGS, BOOLEANS,
@@ -706,6 +745,8 @@ export class AttachTransport {
       extend_ms: Math.min(this.leaseMs, 600_000),
     };
     if (progress) payload.progress = progress;
+    payload.process = processGauges();
+    warnIfDescriptorsHigh(payload.process);
     return this._c.request(
       "POST", rolloutPath(rollout, "heartbeat"), { jsonBody: payload },
     );
