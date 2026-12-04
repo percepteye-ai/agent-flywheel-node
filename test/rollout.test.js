@@ -10,6 +10,7 @@
  * red.
  */
 import { testEnv } from "./support/home.js";
+import { agentCodeSha256 } from "../src/agent-code.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
@@ -349,6 +350,19 @@ describe("training worker registration gates every claim", () => {
     assert.equal(spec.agent_execution_sha256, "a".repeat(64));
   });
 
+  it("sends the agent's own code digest, the SDK release outside it", async () => {
+    // agent-code.js: the program this process runs is the entrypoint. The
+    // registration carries its tree's digest beside the SDK string, never
+    // folded into it (tau3 de45f949, 2026-12-04). Mutation: drop it -> red.
+    const { agentCodeSha256 } = await import("../src/agent-code.js");
+    const h = registrationHarness({ executionIdentity: STARTUP() });
+    await h.driver.onSessionStart({ sessionKey: "code" });
+    const spec = h.registrations[0];
+    const expected = agentCodeSha256();
+    assert.match(expected, /^[0-9a-f]{64}$/);
+    assert.equal(spec.agent_code_sha256, expected);
+  });
+
   it("registers the rollout worker before its first attended claim", async () => {
     const h = registrationHarness();
     assert.deepEqual(h.order, ["health"], "startup begins without a session");
@@ -366,6 +380,8 @@ describe("training worker registration gates every claim", () => {
       input_shape: "text",
       entrypoint: "openclaw-plugin",
       discovered_agent: null,
+      // The program this test process runs: its tree's digest (agent-code.js).
+      agent_code_sha256: agentCodeSha256(),
     });
   });
 

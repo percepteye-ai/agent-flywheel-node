@@ -113,6 +113,7 @@
  *   CONSUMER  `claim` drains the outbox before every claim, in BOTH lanes --
  *             which is why `unattended.js` has no transport of its own.
  */
+import { agentCodeSha256 } from "./agent-code.js";
 import { createGatewayRelay } from "./gateway-relay.js";
 import { GET_A_KEY } from "./config.js";
 import {
@@ -1502,6 +1503,15 @@ export function registerRolloutDriver(api, {
     // document. Absent otherwise: an undeclared registration is unchanged.
     Object.assign(registrationSpec, declarationRegistrationFields(declaration));
   }
+  // The agent's OWN code (agent-code.js): its entrypoint module tree, never
+  // the SDK release or how widely it is served -- the member of a
+  // measurement's identity the description cannot see. Sent only when it
+  // could be taken; the trajectories this process writes are not its code.
+  const codeSha = agentCodeSha256({
+    exclude: process.env.PERCEPTEYE_TRAJECTORY_DIR
+      ? [process.env.PERCEPTEYE_TRAJECTORY_DIR] : [],
+  });
+  if (codeSha) registrationSpec.agent_code_sha256 = codeSha;
   // The digest is derived from the description, so the same refusal covers it.
   if (consented && isLowerSha256(registrationFingerprint?.execution_sha256)) {
     registrationSpec.agent_execution_sha256 =
