@@ -5,6 +5,25 @@ version number in the same release as the Python SDK, `agent-flywheel`, whose
 CHANGELOG.md is the full history; this file records the Node SDK's own entries
 from here on.
 
+## 0.6.5
+
+In unison with the Python SDK.
+
+### Added
+
+- **A tool call can state its own effect: `readOnly`**
+  (`recordToolCall({ ..., readOnly: true })`, `read_only` on the wire).
+  `true` the call changed nothing, `false` it may have changed state; left
+  out, the call is classified by its tool's declaration or its name, and one
+  that cannot be shown to be a read is treated as a write. A tool that both
+  reads and writes (`callTool({ name, args })`) can only be classified by the
+  call. A value that is not a boolean is refused. (447a593)
+- **Registration sends `agent_code_sha256`**: the digest of the agent's own code (its entrypoint's module tree), the
+  same value the Python SDK computes for the same tree. Mission Control keys
+  a measurement of the agent on it, so the same agent served by a newer SDK
+  release is still the same agent. Absent when the entrypoint cannot be
+  found or the tree is too large. (9ab6032)
+
 ## 0.6.4
 
 Folds in 0.6.3 (never tagged), in unison with the Python SDK.
