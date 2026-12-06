@@ -1,5 +1,5 @@
 /**
- * Reads of the customer-automation API (customer contract 1.58.0).
+ * Reads of the customer-automation API (customer contract 1.64.0).
  *
  * The rest of this package speaks the agent contract (`flywheel/1`) under
  * `/api/flywheel/v1` with an agent's `pefw_` key. The runs list, training
@@ -31,8 +31,14 @@ import { urlSegment } from "./transport.js";
 // opsd.trainable_model_notes / trainable_models_catalog; a certification's
 // statistical_caveat and a result's promotable; a model selection's
 // base_treatment) and one refusal code (opsd_base_needs_dequantization): no
-// read changes shape. The Python SDK declares the same.
-export const CUSTOMER_CONTRACT_VERSION = "1.58.0";
+// read changes shape. 1.59.0-1.64.0 likewise: response fields passed through
+// as returned (a run's base_model_converted_from, an event's line, the
+// security readout's paired benchmarks), refusals of operations this SDK does
+// not call (keeping a checkpoint, a logprob replay, a promotion), and two codes
+// a training run is refused or stopped by (opsd_arm_refused,
+// gpu_runtime_params_unread, in TRAINING_REFUSAL_CODES). The Python SDK
+// declares the same.
+export const CUSTOMER_CONTRACT_VERSION = "1.64.0";
 const MAJOR = CUSTOMER_CONTRACT_VERSION.split(".")[0];
 
 export const ENV_CUSTOMER_API_KEY = "PERCEPTEYE_MC_API_KEY";
@@ -113,7 +119,11 @@ export const CYBER_REFUSAL_CODES = Object.freeze([
  * the reward plan's Decision -- what decides whether an attempt succeeded --
  * by anyone but an org admin (1.54.0); a base stored in a format the GPU host
  * trains only once dequantized, reached before its conversion (409, retryable,
- * the platform's: the hill climb door converts it first) (1.58.0).
+ * the platform's: the hill climb door converts it first) (1.58.0); the
+ * corpus's starting arm refused before the rollout by the grader's acceptance
+ * rule (opsd_arm_refused, 409, the platform's to investigate) (1.62.0); on
+ * PerceptEye's GPUs, a model of 4B parameters or more whose host recipe sealed
+ * no parameter count (gpu_runtime_params_unread, 500, the platform's) (1.63.0).
  */
 export const TRAINING_REFUSAL_CODES = Object.freeze([
   "opsd_prompts_exceed_host",
@@ -133,6 +143,8 @@ export const TRAINING_REFUSAL_CODES = Object.freeze([
   "base_merge_failed",
   "authority_ruling_requires_org_admin",
   "opsd_base_needs_dequantization",
+  "opsd_arm_refused",
+  "gpu_runtime_params_unread",
 ]);
 /**
  * Why a round with your agent is refused before anything is spent (1.51.0;
