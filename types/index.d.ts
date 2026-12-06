@@ -20,6 +20,12 @@ export interface ToolCall {
   latencyMs?: number;
   /** The id the model gave the call. */
   toolCallId?: string;
+  /**
+   * Whether THIS call changed nothing (`true`) or may have changed state
+   * (`false`): the effect of the operation that ran, which a generic
+   * dispatcher tool's name cannot say. Leave it out when you do not know.
+   */
+  readOnly?: boolean;
 }
 
 /** The model a turn calls, shaped for an OpenAI-compatible client. */

@@ -28,6 +28,9 @@ export const OUTCOME_FILENAME = "outcome.json";
 /** Keys the contract accepts, in the order `to_wire()` emits them. */
 const OPTIONAL_KEYS = [
   "output", "error", "error_class", "latency_ms", "agent_name", "tool_call_id",
+  // The call's own effect (true: it changed nothing). `false` is a stated
+  // answer and is emitted; only an unstated one is left out.
+  "read_only",
 ];
 
 /**

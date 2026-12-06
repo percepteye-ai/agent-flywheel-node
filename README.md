@@ -206,6 +206,8 @@ recordToolCall({
 
 `recordToolCall` is a no-op outside a turn, so it can stay in code that also runs outside the flywheel. Leave `outcome` out and it is read from `error` and `result`: an error is `failed`, and a returned value is `unknown`, never `ok`. A returned value does not prove the side effect landed.
 
+When one tool both reads and writes (`callTool({ name, args })`), say what this call did with `readOnly`: `true` it changed nothing, `false` it may have changed state. Left out, the call is classified by its tool's declaration or its name, and one that cannot be shown to be a read is treated as a write.
+
 **What is observed, exactly.** The adapters record each tool's arguments, outcome, latency and call id, plus any entity id its result names (`{"id": "ord_9f8e…"}`), never the result itself. The model input is reported once per turn: the system prompt, the prompt, the history, the tool definitions and the model. Outside a turn both adapters pass everything through untouched.
 
 <br/>

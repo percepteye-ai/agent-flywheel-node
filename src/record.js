@@ -127,6 +127,12 @@ export function createRecorder({
           ? event.toolCallId
           : undefined,
         entity_ids,
+        // The call's own effect, when the caller stated it
+        // (`recordToolCall({readOnly})`): the operation that actually ran,
+        // which a generic dispatcher tool's name cannot say.
+        read_only: typeof event.percepteyeReadOnly === "boolean"
+          ? event.percepteyeReadOnly
+          : undefined,
       }), {
         // The WHOLE host context, with the run id resolved. Training routes
         // the record by its session to that session's rollout's trajectory

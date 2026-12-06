@@ -323,10 +323,15 @@ export function flywheel(options = {}, env = process.env) {
       toolDescription(name, yours = "") {
         return tools && Object.hasOwn(tools, name) ? tools[name] : yours;
       },
-      /** One executed tool call, with its stated outcome when you know it. */
+      /**
+       * One executed tool call, with its stated outcome when you know it, and
+       * `readOnly` when you know whether THIS call changed nothing (`true`)
+       * or may have changed state (`false`) -- the effect of the operation
+       * that ran, which a generic dispatcher tool's name cannot say.
+       */
       recordToolCall({
         name, arguments: args = {}, outcome, statusCode, result, error,
-        errorClass, latencyMs, toolCallId,
+        errorClass, latencyMs, toolCallId, readOnly,
       } = {}) {
         if (typeof name !== "string" || !name) return false;
         const event = {
@@ -338,6 +343,7 @@ export function flywheel(options = {}, env = process.env) {
           toolCallId,
           runId: ctx.runId,
         };
+        if (typeof readOnly === "boolean") event.percepteyeReadOnly = readOnly;
         if (outcome !== undefined) {
           event.percepteyeVerdict = {
             outcome, statusCode,

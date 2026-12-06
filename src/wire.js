@@ -980,6 +980,13 @@ export function toolCallToWire(call) {
     // plane's fact about the rollout, not the agent's to assert.
     throw new ContractError("tool call may not carry an 'environment' field");
   }
+  if (out.read_only === undefined || out.read_only === null) {
+    // Unstated: absent, as `ToolCallOutcome.to_wire` leaves it.
+    delete out.read_only;
+  } else if (typeof out.read_only !== "boolean") {
+    throw new ContractError(
+      `tool call read_only must be true, false or null, got ${jsonType(out.read_only)}`);
+  }
   if (out.entity_ids !== undefined && out.entity_ids !== null) {
     const ids = entityIdsToWire(out.entity_ids);
     if (Object.keys(ids).length) out.entity_ids = ids;
