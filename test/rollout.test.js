@@ -1317,6 +1317,70 @@ describe("the claim / deliver / report loop", () => {
     assert.equal(tx.calls.report.length, 1);
   });
 
+  it("keeps what the agent's file said at the deadline cut: its checks win, its ending is in the detail", async () => {
+    // The Python runner's `_state_the_cut` and `_attach_recorded_checks`,
+    // the same rules. Mutations: let recorded checks replace the file's ->
+    // red; drop the agent's own termination from the cut's detail -> red.
+    let t = 1_000_000;
+    const timers = [];
+    const dir = mkdtempSync(join(tmpdir(), "percepteye-outcome-"));
+    const tx = fakeTransport({
+      claim: async () => ({ rollouts: [{
+        rolloutId: "r-said", turnInput: "x", deadlineTs: (t + 60_000) / 1000,
+      }] }),
+    });
+    const d = createRolloutDriver({
+      env: testEnv({ [TRAJECTORY_DIR_ENV]: dir }), transport: tx, now: () => t,
+      enqueue: async () => ({ enqueued: true }),
+      cancel: async () => true, recordsToolCalls: true,
+      heartbeatScheduler: (callback, delayMs) => {
+        timers.push({ callback, delayMs });
+        return timers.at(-1);
+      },
+      heartbeatCanceller(timer) { timer.cancelled = true; },
+    });
+    await d.onSessionStart({ sessionKey: "s1" });
+    d.onBeforeAgentRun({}, { sessionKey: "s1", runId: "run-1" });
+    assert.equal(d.recordCheck({ id: "recorded", status: "measured", value: 1 },
+      { sessionKey: "s1" }), true);
+    writeFileSync(join(dir, OUTCOME_FILENAME), JSON.stringify({
+      checks: [{ id: "stated", status: "measured", value: 0.5 }],
+      termination: { class: "completed", detail: "replied" },
+    }));
+    t += 50_000;
+    await timers.at(-1).callback();
+    await new Promise((r) => setImmediate(r));
+    const output = tx.calls.report[0][1];
+    assert.equal(output.exclusion.reason, "deadline_exceeded");
+    assert.deepEqual(output.checks, [{ id: "stated", status: "measured", value: 0.5 }]);
+    assert.deepEqual(output.termination, {
+      class: "time_limit",
+      detail: "the SDK stopped the agent 10s before the rollout's deadline, to " +
+        "report it; the agent reported completed (replied)",
+    });
+  });
+
+  it("reports the checks its file states whole over the ones it recorded, on an answer", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "percepteye-outcome-"));
+    const tx = fakeTransport();
+    const d = createRolloutDriver({
+      env: testEnv({ [TRAJECTORY_DIR_ENV]: dir }), transport: tx,
+      enqueue: async () => ({ enqueued: true }), recordsToolCalls: true,
+    });
+    await d.onSessionStart({ sessionKey: "s1" });
+    assert.equal(d.recordCheck({ id: "recorded", status: "measured", value: 1 },
+      { sessionKey: "s1" }), true);
+    writeFileSync(join(dir, OUTCOME_FILENAME), JSON.stringify({
+      checks: [{ id: "stated", status: "measured", value: 0 }],
+    }));
+    await d.onAgentEnd(
+      { success: true, messages: [{ role: "assistant", content: "done" }] },
+      { sessionKey: "s1" },
+    );
+    assert.deepEqual(tx.calls.report[0][1].checks,
+      [{ id: "stated", status: "measured", value: 0 }]);
+  });
+
   it("clears the deadline timer of a rollout that answered in time", async () => {
     const timers = [];
     const tx = fakeTransport({

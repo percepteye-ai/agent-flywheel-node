@@ -123,6 +123,7 @@ async function fakeControlPlane({ rollouts = [], policy = {}, prompt = {}, revok
     const path = new URL(req.url, "http://x").pathname;
     if (path.startsWith("/llm/")) {
       if (path.includes("/hosted/")) seen.hosted += 1; else seen.llm += 1;
+      if (path.includes("/refused/")) return send(500, { detail: "refused" });
       return send(200, { choices: [{ message: { role: "assistant", content: "ok" } }] });
     }
     const route = path.replace(/^\/api\/flywheel\/v1/, "");
@@ -533,6 +534,44 @@ describe("flywheel().serve(): training rollouts through the one rollout lane", (
       assert.deepEqual(report.checks, [{ id: "x", status: "measured", value: 1 }]);
       assert.equal(report.termination, undefined, "a finished rollout states no cut");
       assert.equal(await fw.turn("hi", (t) => String(t.recordCheck({ id: "y", status: "measured" }))), "false");
+    } finally {
+      await cp.close();
+    }
+  });
+
+  it("does not count a model call the gateway refused, on either stack, and says so", async () => {
+    // A call answered >= 400 served no completion: the count is withheld
+    // (the measurement's own cause), never one that includes it. Mutation:
+    // read every response as completed on either stack -> a count, red.
+    const viaHttp = (url) => new Promise((resolve, reject) => {
+      const req = httpRequest(url, {
+        method: "POST", headers: { "content-type": "application/json" },
+      }, (res) => { res.resume(); res.on("end", resolve); });
+      req.on("error", reject);
+      req.end("{}");
+    });
+    const cp = await fakeControlPlane({
+      rollouts: [rollout("r11", "fetch"), rollout("r12", "http")],
+    });
+    try {
+      const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
+      await fw.serve(async (t) => {
+        const url = `${t.model.baseURL}/refused/chat/completions`;
+        if (t.input === "fetch") {
+          await (await fetch(url, { method: "POST", body: "{}" })).text();
+        } else {
+          await viaHttp(url);
+        }
+        return "x";
+      }, { maxRollouts: 2 });
+      assert.equal(cp.seen.llm, 2);
+      assert.equal(cp.seen.reports.length, 2);
+      for (const report of cp.seen.reports) {
+        assert.equal(report.llm_call_count, undefined, report.id);
+        const [event] = report.events;
+        assert.equal(event.kind, "llm_calls_uncounted");
+        assert.match(event.detail, /ended in error/);
+      }
     } finally {
       await cp.close();
     }
