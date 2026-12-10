@@ -80,6 +80,37 @@ describe("independent model-call accounting", () => {
     assert.deepEqual(counter.finish("s", { runId: "r" }), { count: 2, reason: null });
   });
 
+  it("at the agent's end, counts the calls answered and names one still in flight", () => {
+    // The same rule as at the cut and in the Python SDK: a call started and
+    // not ended when the agent ended was not answered, so it is not counted
+    // and voids nothing; it is NAMED (`inFlight`), never silently dropped.
+    // Mutations: void the count for an unended call -> null, red; drop
+    // `inFlight` -> undefined, red.
+    const counter = createModelCallCounter();
+    counter.begin("s");
+    for (const [callId, outcome] of [["a", "completed"], ["b", "error"], ["c", "completed"]]) {
+      counter.observeStarted({ runId: "r", callId, sessionKey: "s" });
+      counter.observeEnded({ runId: "r", callId, sessionKey: "s", outcome });
+    }
+    counter.observeStarted({ runId: "r", callId: "d", sessionKey: "s" });
+    counter.observeStarted({ runId: "r", callId: "e", sessionKey: "s" });
+    assert.deepEqual(counter.finish("s", { runId: "r" }), {
+      count: 2, reason: null, inFlight: 2 });
+    // Nothing answered is still no count, and the unended call still named.
+    counter.begin("s");
+    counter.observeStarted({ runId: "r", callId: "a", sessionKey: "s" });
+    const none = counter.finish("s", { runId: "r" });
+    assert.equal(none.count, null);
+    assert.equal(none.inFlight, 1);
+    // Corrupt evidence beside an unended call is still refused whole.
+    counter.begin("s");
+    counter.observeStarted({ runId: "r", callId: "a", sessionKey: "s" });
+    counter.observeEnded(completed("r", "a", "s"));
+    counter.observeEnded(completed("r", "a", "s"));
+    counter.observeStarted({ runId: "r", callId: "b", sessionKey: "s" });
+    assert.match(counter.finish("s", { runId: "r" }).reason, /duplicated/);
+  });
+
   it("answers below 400 only", () => {
     // The cross-SDK table is `tests/test_policy_call_count_parity.py`.
     assert.deepEqual(
@@ -217,6 +248,58 @@ describe("rollout reporting", () => {
     );
     assert.equal(h.reports[0].llmCallCount, 2);
     assert.deepEqual(h.warnings, []);
+  });
+
+  it("reports the answered count of an agent that ended with a call in flight, and names it", async () => {
+    // Mutation: report no events for `inFlight` -> no llm_calls_in_flight, red.
+    const h = harness();
+    await h.driver.onSessionStart({ sessionKey: "s1" });
+    h.driver.onModelCallStarted({ runId: "run-1", callId: "call-1", sessionKey: "s1" });
+    h.driver.onModelCallEnded(completed("run-1", "call-1", "s1"));
+    h.driver.onModelCallStarted({ runId: "run-1", callId: "call-2", sessionKey: "s1" });
+    await h.driver.onAgentEnd(
+      { runId: "run-1", success: true, messages: [{ role: "assistant", content: "done" }] },
+      { sessionKey: "s1" },
+    );
+    assert.equal(h.reports[0].llmCallCount, 1);
+    assert.deepEqual(h.reports[0].events, [{
+      kind: "llm_calls_in_flight",
+      detail: "1 policy call(s) were still in flight when the agent ended; " +
+        "they are not in llm_call_count",
+      in_flight: 1,
+    }]);
+    assert.deepEqual(rolloutOutputToWire(h.reports[0]).events, h.reports[0].events);
+    assert.deepEqual(h.warnings, []);
+  });
+
+  it("names a custom counter's in-flight calls only when it states a positive integer", async () => {
+    for (const [inFlight, kinds] of [
+      [2, ["llm_calls_in_flight"]], [0, undefined], [-1, undefined], [1.5, undefined],
+      ["1", undefined], [undefined, undefined],
+    ]) {
+      const reports = [];
+      const driver = createRolloutDriver({
+        env: testEnv(),
+        transport: {
+          claim: async () => ({ rollouts: [{ rolloutId: "r1", turnInput: "go" }] }),
+          report: async (_rollout, output) => reports.push(output),
+          abandon: async () => {},
+        },
+        enqueue: async () => ({ enqueued: true }),
+        logger: { info() {}, warn() {} },
+        modelCalls: {
+          begin() { return true; },
+          finish() { return { count: 3, reason: null, inFlight }; },
+        },
+      });
+      await driver.onSessionStart({ sessionKey: "s1" });
+      await driver.onAgentEnd(
+        { runId: "run-1", messages: [{ role: "assistant", content: "done" }] },
+        { sessionKey: "s1" },
+      );
+      assert.equal(reports[0].llmCallCount, 3, String(inFlight));
+      assert.deepEqual(reports[0].events?.map((e) => e.kind), kinds, String(inFlight));
+    }
   });
 
   it("omits missing evidence and tells the operator it is ineligible", async () => {

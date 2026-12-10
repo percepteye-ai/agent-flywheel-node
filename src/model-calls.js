@@ -5,8 +5,10 @@
  * deliberately the other witness: a host adapter feeds provider-call start
  * and terminal events, identified by the host's own run and call ids. It
  * never reads a gateway count and never derives a count from transcript
- * messages. Missing, duplicate, cross-session, or unterminated evidence
- * yields no count rather than a guess.
+ * messages. Missing, duplicate, or cross-session evidence yields no count
+ * rather than a guess. A call started and not yet ended when the agent ends
+ * is not answered: it is not counted, voids nothing, and is named on the
+ * rollout (`inFlight`, the `llm_calls_in_flight` event).
  *
  * THE RULE, one in both SDKs (`answered` here, `policy_calls.answered` in
  * Python): a call is counted when it was ANSWERED below 400. A call answered
@@ -186,7 +188,11 @@ export function createModelCallCounter() {
     return true;
   }
 
-  /** Consume the measurement exactly once when the matching agent run ends. */
+  /**
+   * Consume the measurement exactly once when the matching agent run ends:
+   * `{count, reason}`, plus `inFlight` (the calls started and not ended)
+   * when there were any.
+   */
   function finish(sessionKey, event, ctx = {}) {
     const key = nonempty(sessionKey);
     if (key === null) {
@@ -222,20 +228,27 @@ export function createModelCallCounter() {
         reason: "model-call evidence belonged to a different session",
       };
     }
-    if (record.ended.size !== record.started.size) {
-      return {
-        count: null,
-        reason: "one or more model calls had no observed terminal event",
-      };
-    }
-    return answeredCount(record);
+    // A call started and not ended when the agent ended was not answered
+    // by then: it is not counted and does not void the calls that were
+    // (THE RULE above, as at the cut). It is NAMED, never dropped silently:
+    // `inFlight` rides the measurement and the rollout carries it as an
+    // `llm_calls_in_flight` event. Whatever an unended start means -- an
+    // agent that returned without awaiting a call, or an adapter that lost
+    // an end -- the control plane's reconciliation is what settles it: a
+    // call its gateway went on to record makes the counts disagree, and
+    // the rollout is held out on that, with this event saying why.
+    const inFlight = record.started.size - record.ended.size;
+    const measured = answeredCount(record);
+    return inFlight > 0 ? { ...measured, inFlight } : measured;
   }
 
   /**
    * The SDK cut the rollout off at its deadline: the calls answered UP TO
    * THE CUT, consumed exactly once. A call still in flight was not answered
    * and is not counted -- the Python runner's cut reads its count the same
-   * way -- so unlike `finish`, an unterminated call does not void the rest.
+   * way -- and, as at `finish`, an unterminated call does not void the rest.
+   * Not named here: a call in flight is what a cut leaves, and the cut is
+   * the rollout's stated termination.
    */
   function cut(sessionKey, runId) {
     const key = nonempty(sessionKey);

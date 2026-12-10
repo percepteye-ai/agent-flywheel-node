@@ -1290,10 +1290,9 @@ export function createRolloutDriver({
         // run/call ids. Never copied from the control plane's gateway.
         llmCallCount: modelCallMeasurement.count ?? undefined,
         // NEVER A SILENT NULL: a rollout reported without a count says why,
-        // and what was watched.
-        events: modelCallMeasurement.count === null
-          ? [uncountedEvent(modelCallMeasurement.reason, countedThrough)]
-          : undefined,
+        // and what was watched. And a call still in flight when the agent
+        // ended, which is not in the count, is named, never dropped.
+        events: endEvents(modelCallMeasurement, countedThrough),
         // SDK-reconciled execution identity only. The tracker returns null on
         // absent/incomplete adapter evidence or a mixed run, and this lane
         // never manufactures policy identity from the current serving config.
@@ -1465,6 +1464,45 @@ export function uncountedEvent(reason, countedThrough = null) {
   const detail = "no policy call to this rollout's model URL was counted" +
     (through.length ? ` through ${through.join(", ")}` : "") + `: ${reason}`;
   return { kind: LLM_CALLS_UNCOUNTED, detail, counted_through: through };
+}
+
+/**
+ * The kind of the event a rollout carries when calls it started were still
+ * in flight when the agent ended: `policy_calls.py IN_FLIGHT_EVENT`, one
+ * name in both SDKs.
+ */
+export const LLM_CALLS_IN_FLIGHT = "llm_calls_in_flight";
+
+/**
+ * What a rollout says about calls it started and the agent did not wait
+ * for: they were not answered when it ended, so they are not in
+ * `llm_call_count` and void nothing in it. Said because the gateway may
+ * still answer and record one, and the counts then disagree.
+ */
+export function inFlightEvent(inFlight) {
+  return {
+    kind: LLM_CALLS_IN_FLIGHT,
+    detail: `${inFlight} policy call(s) were still in flight when the agent ` +
+      "ended; they are not in llm_call_count",
+    in_flight: inFlight,
+  };
+}
+
+/**
+ * The count events of a rollout the agent ENDED (not the deadline cut):
+ * `llm_calls_uncounted` when there is no count, `llm_calls_in_flight` when
+ * the measurement names unended calls (a positive integer `inFlight`).
+ * `undefined` when there is nothing to say.
+ */
+export function endEvents(measured, countedThrough) {
+  const events = [];
+  if (measured.count === null) {
+    events.push(uncountedEvent(measured.reason, countedThrough));
+  }
+  if (Number.isInteger(measured.inFlight) && measured.inFlight > 0) {
+    events.push(inFlightEvent(measured.inFlight));
+  }
+  return events.length ? events : undefined;
 }
 
 /**

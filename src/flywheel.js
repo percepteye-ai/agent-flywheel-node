@@ -663,7 +663,7 @@ export function createModelCallWitness(getDriver) {
       open.delete(request);
       getDriver()?.onModelCallEnded?.(
         { ...call.event, outcome: completed ? "completed" : "error" }, call.scope);
-    } catch { /* evidence: an unended call leaves the count null */ }
+    } catch { /* evidence: an unended call is not counted, and is named */ }
   };
   const httpUrl = (req) => {
     const host = req.getHeader?.("host") ?? req.host;

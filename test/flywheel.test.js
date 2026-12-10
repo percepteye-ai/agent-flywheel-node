@@ -124,6 +124,7 @@ async function fakeControlPlane({ rollouts = [], policy = {}, prompt = {}, revok
     if (path.startsWith("/llm/")) {
       if (path.includes("/hosted/")) seen.hosted += 1; else seen.llm += 1;
       if (path.includes("/refused/")) return send(500, { detail: "refused" });
+      if (path.includes("/slow/")) await new Promise((r) => setTimeout(r, 400));
       return send(200, { choices: [{ message: { role: "assistant", content: "ok" } }] });
     }
     const route = path.replace(/^\/api\/flywheel\/v1/, "");
@@ -578,6 +579,34 @@ describe("flywheel().serve(): training rollouts through the one rollout lane", (
         assert.equal(report.events, undefined, report.id);
       }
     } finally {
+      await cp.close();
+    }
+  });
+
+  it("counts the calls answered when the agent returns with one still in flight, and names it", async () => {
+    // An agent that returned without awaiting a call: that call was not
+    // answered by its end, so it is not counted and voids nothing (the
+    // Python SDK's rule; `tests/test_policy_call_count_parity.py` drives
+    // both), and the rollout says so. Mutation: void the count for an
+    // unended call -> undefined, red.
+    const cp = await fakeControlPlane({ rollouts: [rollout("r14", "a")] });
+    let pending;
+    try {
+      const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
+      await fw.serve(async (t) => {
+        await (await fetch(`${t.model.baseURL}/chat/completions`, {
+          method: "POST", body: "{}" })).text();
+        pending = fetch(`${t.model.baseURL}/slow/chat/completions`, {
+          method: "POST", body: "{}" }).then((r) => r.text(), () => null);
+        await new Promise((r) => setTimeout(r, 50));
+        return "x";
+      }, { maxRollouts: 1 });
+      const [report] = cp.seen.reports;
+      assert.equal(report.llm_call_count, 1);
+      assert.deepEqual(report.events.map((e) => [e.kind, e.in_flight]),
+        [["llm_calls_in_flight", 1]]);
+    } finally {
+      await pending;
       await cp.close();
     }
   });
