@@ -272,6 +272,22 @@ describe("rollout reporting", () => {
     assert.deepEqual(h.warnings, []);
   });
 
+  it("says why there is no count, then names the call in flight, when nothing was answered", async () => {
+    // The same two events, in the same order, as the Python runner's.
+    // Mutation: push the in-flight event first -> order, red.
+    const h = harness();
+    await h.driver.onSessionStart({ sessionKey: "s1" });
+    h.driver.onModelCallStarted({ runId: "run-1", callId: "call-1", sessionKey: "s1" });
+    await h.driver.onAgentEnd(
+      { runId: "run-1", success: false, messages: [{ role: "assistant", content: "done" }] },
+      { sessionKey: "s1" },
+    );
+    assert.equal(h.reports[0].llmCallCount, undefined);
+    assert.deepEqual(h.reports[0].events.map((e) => e.kind),
+      ["llm_calls_uncounted", "llm_calls_in_flight"]);
+    assert.equal(h.reports[0].events[1].in_flight, 1);
+  });
+
   it("names a custom counter's in-flight calls only when it states a positive integer", async () => {
     for (const [inFlight, kinds] of [
       [2, ["llm_calls_in_flight"]], [0, undefined], [-1, undefined], [1.5, undefined],
