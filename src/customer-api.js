@@ -1,5 +1,5 @@
 /**
- * Reads of the customer-automation API (customer contract 1.64.0).
+ * Reads of the customer-automation API (customer contract 1.66.0).
  *
  * The rest of this package speaks the agent contract (`flywheel/1`) under
  * `/api/flywheel/v1` with an agent's `pefw_` key. The runs list, training
@@ -36,9 +36,11 @@ import { urlSegment } from "./transport.js";
 // security readout's paired benchmarks), refusals of operations this SDK does
 // not call (keeping a checkpoint, a logprob replay, a promotion), and two codes
 // a training run is refused or stopped by (opsd_arm_refused,
-// gpu_runtime_params_unread, in TRAINING_REFUSAL_CODES). The Python SDK
-// declares the same.
-export const CUSTOMER_CONTRACT_VERSION = "1.64.0";
+// gpu_runtime_params_unread, in TRAINING_REFUSAL_CODES). 1.65.0 adds a refusal
+// of an operation this SDK does not call (answering a Decision); 1.66.0 one code
+// a training run is stopped by (model_serving_image_unavailable, in
+// TRAINING_REFUSAL_CODES). The Python SDK declares the same.
+export const CUSTOMER_CONTRACT_VERSION = "1.66.0";
 const MAJOR = CUSTOMER_CONTRACT_VERSION.split(".")[0];
 
 export const ENV_CUSTOMER_API_KEY = "PERCEPTEYE_MC_API_KEY";
@@ -123,7 +125,10 @@ export const CYBER_REFUSAL_CODES = Object.freeze([
  * corpus's starting arm refused before the rollout by the grader's acceptance
  * rule (opsd_arm_refused, 409, the platform's to investigate) (1.62.0); on
  * PerceptEye's GPUs, a model of 4B parameters or more whose host recipe sealed
- * no parameter count (gpu_runtime_params_unread, 500, the platform's) (1.63.0).
+ * no parameter count (gpu_runtime_params_unread, 500, the platform's) (1.63.0);
+ * no serving image the platform runs serves the model's base architecture, so
+ * its rollouts cannot be sampled (model_serving_image_unavailable, 503, the
+ * platform's) (1.66.0).
  */
 export const TRAINING_REFUSAL_CODES = Object.freeze([
   "opsd_prompts_exceed_host",
@@ -145,6 +150,7 @@ export const TRAINING_REFUSAL_CODES = Object.freeze([
   "opsd_base_needs_dequantization",
   "opsd_arm_refused",
   "gpu_runtime_params_unread",
+  "model_serving_image_unavailable",
 ]);
 /**
  * Why a round with your agent is refused before anything is spent (1.51.0;

@@ -35,7 +35,7 @@ One `npm install`. Zero runtime dependencies. It keeps running where it runs tod
      checks. Every other badge here is a hardcoded shields `/badge/`.
 
      Separately: the `tests` badge below is hardcoded and nothing checks it;
-     its 1307 was true on 2026-12-06 (it had drifted to 1296, 1294, 1293, 1290, 1287, 1281, 1276, 1267, 1243, 1213, 1203, 1012, 1001, 989, 983, 944, 862, 861, 859, 850, 829, 826, 781, 780, 773, 763, 749, 745, 729, 725, 683, 666, 633, 596, 490,
+     its 1331 was true on 2026-12-10 (it had drifted to 1307, 1296, 1294, 1293, 1290, 1287, 1281, 1276, 1267, 1243, 1213, 1203, 1012, 1001, 989, 983, 944, 862, 861, 859, 850, 829, 826, 781, 780, 773, 763, 749, 745, 729, 725, 683, 666, 633, 596, 490,
      and before that 373, while the suite grew). Re-derive with `npm test`
      (prints "tests 1307" / "skipped 0", with the Python SDK checkout found)
      before trusting it — the Python SDK's equivalent badge had drifted to 54
@@ -45,7 +45,7 @@ One `npm install`. Zero runtime dependencies. It keeps running where it runs tod
 [![node](https://img.shields.io/badge/node-%E2%89%A522.22.3-8b5cf6?style=for-the-badge&logo=nodedotjs&logoColor=white)](package.json)
 [![TypeScript](https://img.shields.io/badge/types-included-3178c6?style=for-the-badge&logo=typescript&logoColor=white)](types/index.d.ts)
 [![runtime dependencies](https://img.shields.io/badge/runtime_deps-0-f59e0b?style=for-the-badge)](#-why-it-earns-its-place)
-[![tests](https://img.shields.io/badge/tests-1307_·_0_skips-22c55e?style=for-the-badge)](#-develop)
+[![tests](https://img.shields.io/badge/tests-1331_·_0_skips-22c55e?style=for-the-badge)](#-develop)
 [![license](https://img.shields.io/badge/license-MIT-14b8a6?style=for-the-badge)](LICENSE)
 
 <br/>
@@ -605,7 +605,7 @@ That line is real output from a live run, and it is the same format the Python S
 
 ## 📋 Runs, eligibility and evaluation sets
 
-`@percepteye/agent-flywheel/customer-api` reads the customer-automation API (customer contract 1.64.0; every read works against a server from 1.30.0 on) on the same origin as the control plane, under `/api/v2`. It needs a customer-automation key (`mck_`, from `pe login` or the dashboard's Settings), passed as `apiKey` or set as `PERCEPTEYE_MC_API_KEY`. An agent key (`pefw_`) is refused before anything is sent.
+`@percepteye/agent-flywheel/customer-api` reads the customer-automation API (customer contract 1.66.0; every read works against a server from 1.30.0 on) on the same origin as the control plane, under `/api/v2`. It needs a customer-automation key (`mck_`, from `pe login` or the dashboard's Settings), passed as `apiKey` or set as `PERCEPTEYE_MC_API_KEY`. An agent key (`pefw_`) is refused before anything is sent.
 
 ```js
 import { CustomerApiClient } from "@percepteye/agent-flywheel/customer-api";
@@ -729,7 +729,7 @@ The install, the one host setting it needs (`allowConversationAccess`), what eac
 ## 🛠 Develop
 
 ```bash
-npm test     # 1307 tests, no install step — node:test, zero dependencies
+npm test     # 1331 tests, no install step — node:test, zero dependencies
 ```
 
 The tests that compare this package with the Python SDK (fixtures, the wire schema, the evidence vocabulary) read a Python checkout: name one with `PERCEPTEYE_PYTHON_SDK`, or keep it as a sibling directory. A named checkout that lacks a file fails the test; with none found, those tests skip.
