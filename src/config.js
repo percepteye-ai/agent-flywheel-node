@@ -83,6 +83,18 @@ export const CONFIG_SCHEMA = {
       format: "uri",
       description: "Override the control-plane base URL.",
     },
+    agentCodeRoot: {
+      type: "string",
+      minLength: 1,
+      description:
+        "The directory whose code IS this agent, for agent_code_sha256: the" +
+        " digest a measurement of the agent is reused under. Unset means " +
+        "PERCEPTEYE_AGENT_CODE_ROOT, then the nearest directory above the " +
+        "entrypoint holding a project marker (pyproject.toml, setup.py, " +
+        "setup.cfg, package.json, .git) -- in a repository whose agent has " +
+        "no marker of its own, the whole repository. A path that does not " +
+        "exist stops rollouts, saying so.",
+    },
     capture: {
       type: ["string", "boolean", "number", "null"],
       description:
@@ -374,6 +386,10 @@ export function resolveConfig(pluginConfig = {}, env = process.env, stored = [])
     // has no environment form either. Transported raw and checked where a bad
     // value can be named without failing the plugin load (`capture.js`).
     retentionTurns: pluginConfig.retentionTurns ?? null,
+    // The pin of the agent's code root, as set here; PERCEPTEYE_AGENT_CODE_ROOT
+    // is read beside it where the pin is checked (agent-code.js
+    // `pinnedCodeRoot`), the one place that says which won.
+    agentCodeRoot: firstString(pluginConfig.agentCodeRoot) ?? null,
     contributing: Boolean(apiKey),
   };
 }

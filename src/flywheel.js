@@ -32,6 +32,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import diagnostics from "node:diagnostics_channel";
 
 import { ConfigurationError } from "./errors.js";
 import { nowUnixNano } from "./genai-otlp.js";
@@ -63,6 +64,19 @@ export function currentTurn() {
  */
 export function recordToolCall(call) {
   return currentTurn()?.recordToolCall(call) ?? false;
+}
+
+/**
+ * Record one check your environment ran on the current rollout, as it lands:
+ * `{id, status, value?, basis?, required?, establishes?}`, the row a report's
+ * `checks` carries. A rollout the SDK cuts off at its deadline still reports
+ * the checks recorded up to the cut. Recording an id again replaces its row.
+ * Outside a rollout -- in a production turn, or outside the flywheel -- a
+ * no-op returning false; inside one, a malformed row THROWS naming the field.
+ * The Python SDK's `record_check`.
+ */
+export function recordCheck(check) {
+  return currentTurn()?.recordCheck(check) ?? false;
 }
 
 /** A tool call refused because its rollout's lease was revoked. */
@@ -192,7 +206,7 @@ export function flywheel(options = {}, env = process.env) {
 
   // ── TRAINING: the rollout lane's two host seams ─────────────────────────
   let agentFn = null;
-  const modelCalls = createFetchWitness(() => handle?.rollouts ?? null);
+  const modelCalls = createModelCallWitness(() => handle?.rollouts ?? null);
   let finished = 0;
   let onFinished = null;
   /** Ends a running `serve()`; set by it, called by `close()`. */
@@ -288,6 +302,8 @@ export function flywheel(options = {}, env = process.env) {
 
   const handle = registerPlugin(api, pluginConfig, env, {
     startTurn, cancel,
+    // What a rollout with no count says was watched (`llm_calls_uncounted`).
+    countedThrough: COUNTED_CLIENTS,
     // What registers: this API, and the framework the agent is built with
     // ("custom" unless you say -- the Python SDK's word for the same).
     entrypoint: "agent-flywheel-node:flywheel", framework,
@@ -356,6 +372,14 @@ export function flywheel(options = {}, env = process.env) {
           try { h(event, ctx); } catch { /* one lost record */ }
         }
         return (handle?.recorder?.written ?? 0) > before;
+      },
+      /**
+       * One check the environment ran on this ROLLOUT, as it landed (see
+       * the module's `recordCheck`). False in a production turn.
+       */
+      recordCheck(check) {
+        if (!rolloutId) return false;
+        return handle?.rollouts?.recordCheck?.(check, ctx) ?? false;
       },
       /**
        * Whether a model call or tool execution observed now is recorded on
@@ -573,6 +597,13 @@ export function flywheel(options = {}, env = process.env) {
 }
 
 /**
+ * The HTTP stacks the model-call witness observes. Named on a rollout whose
+ * count it could not give (`llm_calls_uncounted`), so "no count" always says
+ * what was watched.
+ */
+const COUNTED_CLIENTS = Object.freeze(["fetch/undici", "node:http"]);
+
+/**
  * THE INDEPENDENT MODEL-CALL WITNESS for in-process rollouts: the Python
  * SDK's `policy_calls`, at the client. While a rollout runs, every POST this
  * process makes under that rollout's model URL is a provider call, observed
@@ -581,15 +612,26 @@ export function flywheel(options = {}, env = process.env) {
  * and run. The control plane reconciles it against what its gateway saw;
  * without it every rollout is held out of training as `llm_calls_unobserved`.
  *
- * `globalThis.fetch` is wrapped only while `serve()` runs, and only matching
- * requests are touched; the OpenAI SDK, the Vercel AI SDK and
- * LangChain.js all reach the network through it. A client that does not is
- * not seen, and the rollout is reported with no count rather than a wrong one.
- * `<llm_url>/hosted/...` is the rollout's route to models that are NOT the
- * policy (simulators, judges), so it is not counted.
+ * OBSERVED BELOW THE CLIENT, through `node:diagnostics_channel`: undici's
+ * request channels (the global `fetch`, and any `undici` the agent installs)
+ * and `node:http`'s client channels (`http.request`, `https.request`, and the
+ * clients built on them). It used to WRAP `globalThis.fetch` while `serve()`
+ * ran, which saw only a client that looked `fetch` up per call: the OpenAI
+ * and Anthropic SDKs read it once, when the client is CONSTRUCTED, so an
+ * agent that built its client before `serve()` -- the ordinary layout -- was
+ * never counted, and every rollout was held out with nothing saying why. The
+ * channels are the request itself, whoever holds a reference to what.
+ *
+ * Only matching requests are touched. `<llm_url>/hosted/...` is the
+ * rollout's route to models that are NOT the policy (simulators, judges), so
+ * it is not counted. A client on neither stack is not seen, and the rollout
+ * is reported with no count rather than a wrong one, and says so
+ * (`COUNTED_CLIENTS`).
  */
-function createFetchWitness(getDriver) {
+function createModelCallWitness(getDriver) {
   const watched = new Map();
+  /** request object -> its open call */
+  const open = new WeakMap();
   const matches = (url) => {
     for (const [base, scope] of watched) {
       if ((url === base || url.startsWith(`${base}/`))
@@ -599,6 +641,41 @@ function createFetchWitness(getDriver) {
     }
     return null;
   };
+  const begin = (request, url, method) => {
+    try {
+      if (String(method ?? "GET").toUpperCase() !== "POST") return;
+      const scope = matches(url);
+      if (!scope) return;
+      const event = { ...scope, callId: randomUUID() };
+      open.set(request, { event, scope });
+      getDriver()?.onModelCallStarted?.(event, scope);
+    } catch { /* not a request we can read: not ours */ }
+  };
+  const end = (request, completed) => {
+    try {
+      const call = open.get(request);
+      if (!call) return;
+      open.delete(request);
+      getDriver()?.onModelCallEnded?.(
+        { ...call.event, outcome: completed ? "completed" : "error" }, call.scope);
+    } catch { /* evidence: an unended call leaves the count null */ }
+  };
+  const httpUrl = (req) => {
+    const host = req.getHeader?.("host") ?? req.host;
+    return `${req.protocol ?? "http:"}//${host}${req.path ?? ""}`;
+  };
+  const SUBSCRIPTIONS = [
+    ["undici:request:create", ({ request }) => begin(
+      request, `${request?.origin ?? ""}${request?.path ?? ""}`, request?.method)],
+    ["undici:request:headers", ({ request, response }) => end(
+      request, Number(response?.statusCode) < 400)],
+    ["undici:request:error", ({ request }) => end(request, false)],
+    ["http.client.request.start", ({ request }) => begin(
+      request, httpUrl(request), request?.method)],
+    ["http.client.response.finish", ({ request, response }) => end(
+      request, Number(response?.statusCode) < 400)],
+    ["http.client.request.error", ({ request }) => end(request, false)],
+  ];
   return {
     watch(baseUrl, scope) {
       if (typeof baseUrl !== "string" || !baseUrl) return () => {};
@@ -609,34 +686,9 @@ function createFetchWitness(getDriver) {
       };
     },
     install() {
-      const original = globalThis.fetch;
-      if (typeof original !== "function") return () => {};
-      const wrapped = async function fetch(input, init) {
-        let url = "";
-        let method = "GET";
-        try {
-          url = typeof input === "string" ? input : (input?.url ?? String(input));
-          method = String(init?.method ?? input?.method ?? "GET").toUpperCase();
-        } catch { /* not a request we can read: not ours */ }
-        const scope = method === "POST" ? matches(url) : null;
-        if (!scope) return original.call(this, input, init);
-        const driver = getDriver();
-        const callId = randomUUID();
-        const event = { ...scope, callId };
-        driver?.onModelCallStarted?.(event, scope);
-        try {
-          const response = await original.call(this, input, init);
-          driver?.onModelCallEnded?.(
-            { ...event, outcome: response.status < 400 ? "completed" : "error" }, scope);
-          return response;
-        } catch (err) {
-          driver?.onModelCallEnded?.({ ...event, outcome: "error" }, scope);
-          throw err;
-        }
-      };
-      globalThis.fetch = wrapped;
+      for (const [name, handler] of SUBSCRIPTIONS) diagnostics.subscribe(name, handler);
       return () => {
-        if (globalThis.fetch === wrapped) globalThis.fetch = original;
+        for (const [name, handler] of SUBSCRIPTIONS) diagnostics.unsubscribe(name, handler);
       };
     },
   };

@@ -14,7 +14,7 @@ import { agentCodeSha256 } from "../src/agent-code.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -263,6 +263,7 @@ describe("training worker registration gates every claim", () => {
     servedContracts = ["flywheel/1"],
     config = {},
     declaration = null,
+    env = testEnv(),
   } = {}) {
     const order = [];
     const registrations = [];
@@ -288,7 +289,7 @@ describe("training worker registration gates every claim", () => {
       async heartbeat() {},
     };
     const driver = registerRolloutDriver(api, {
-      env: testEnv(),
+      env,
       config: { mode: "training", apiKey: "key", agentId: "support", ...config },
       transport,
       pluginId: PLUGIN_ID,
@@ -361,6 +362,53 @@ describe("training worker registration gates every claim", () => {
     const expected = agentCodeSha256();
     assert.match(expected, /^[0-9a-f]{64}$/);
     assert.equal(spec.agent_code_sha256, expected);
+  });
+
+  it("says which tree its code digest covers, and how that root was decided", async () => {
+    // Mutation: drop the line from the registration's answer -> red.
+    const h = registrationHarness({ executionIdentity: STARTUP() });
+    await h.driver.onSessionStart({ sessionKey: "code-line" });
+    const line = h.api.logs.find((m) => m.includes("agent code:"));
+    assert.ok(line, h.api.logs.join("\n"));
+    assert.match(line, /agent code: \d+ file\(s\) under .* \(the nearest directory above the entrypoint holding [^)]+\), digested as agent_code_sha256 [0-9a-f]{12}\. Pin it with agentCodeRoot or PERCEPTEYE_AGENT_CODE_ROOT\./);
+    assert.ok(line.includes(h.registrations[0].agent_code_sha256.slice(0, 12)));
+  });
+
+  it("digests the root the operator pinned, by setting or by the Python SDK's variable", async () => {
+    // Mutations: ignore config.agentCodeRoot, or read no environment
+    // variable -> the digest is the derived root's, red.
+    const root = mkdtempSync(join(tmpdir(), "pinned-code-"));
+    mkdirSync(join(root, "agent", "prompts"), { recursive: true });
+    writeFileSync(join(root, "agent", "__init__.py"), "");
+    writeFileSync(join(root, "agent", "serve.py"), "def build():\n    return 1\n");
+    writeFileSync(join(root, "agent", "prompts", "system.j2"), "You are {{ role }}.\n");
+    writeFileSync(join(root, "agent", "data.json"), "{\"x\": 1}\n");
+    const PINNED_GOLDEN = "6df5d7f1f8b0c09e2408adbe32aa8f7b69b3a7654c1a552769364583e38a2059";
+    const bySetting = registrationHarness({
+      executionIdentity: STARTUP(), config: { agentCodeRoot: join(root, "agent") },
+    });
+    await bySetting.driver.onSessionStart({ sessionKey: "pin-1" });
+    assert.equal(bySetting.registrations[0].agent_code_sha256, PINNED_GOLDEN);
+    assert.ok(bySetting.api.logs.some((m) => /3 file\(s\) under .* \(agentCodeRoot\)/.test(m)));
+    const byEnv = registrationHarness({
+      executionIdentity: STARTUP(),
+      env: testEnv({ PERCEPTEYE_AGENT_CODE_ROOT: join(root, "agent") }),
+    });
+    await byEnv.driver.onSessionStart({ sessionKey: "pin-2" });
+    assert.equal(byEnv.registrations[0].agent_code_sha256, PINNED_GOLDEN);
+    assert.ok(byEnv.api.logs.some((m) => m.includes("(PERCEPTEYE_AGENT_CODE_ROOT)")));
+  });
+
+  it("refuses a pinned root that is not there, before anything connects", () => {
+    // Never replaced by a guess. Mutation: fall back to the derived root ->
+    // no throw, red.
+    assert.throws(
+      () => registrationHarness({ config: { agentCodeRoot: "/nonexistent/agent-code-root" } }),
+      /agentCodeRoot names .*agent-code-root, which does not exist/);
+    assert.throws(
+      () => registrationHarness({
+        env: testEnv({ PERCEPTEYE_AGENT_CODE_ROOT: "/nonexistent/env-root" }) }),
+      /PERCEPTEYE_AGENT_CODE_ROOT names .*env-root, which does not exist/);
   });
 
   it("registers the rollout worker before its first attended claim", async () => {
@@ -897,8 +945,13 @@ describe("the claim / deliver / report loop", () => {
       { success: true, messages: [{ role: "assistant", content: "a" }] },
       { sessionKey: "s1" },
     );
+    // Nothing from a file; and the count this driver has no observer for is
+    // SAID (`llm_calls_uncounted`), never left a silent null.
     assert.deepEqual(Object.keys(tx.calls.report[0][1]).filter(
-      (k) => tx.calls.report[0][1][k] !== undefined).sort(), ["finalText", "success"]);
+      (k) => tx.calls.report[0][1][k] !== undefined).sort(),
+    ["events", "finalText", "success"]);
+    assert.deepEqual(tx.calls.report[0][1].events.map((e) => e.kind),
+      ["llm_calls_uncounted"]);
   });
 
   it("gives back a rollout whose session ended with no answer", async () => {

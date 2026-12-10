@@ -18,12 +18,20 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { parseJsonWithConstants, reportedOutcome, toolCallToWire } from "./wire.js";
+import {
+  checksToWire, parseJsonWithConstants, reportedOutcome, toolCallToWire,
+} from "./wire.js";
 
 export const TRAJECTORY_DIR_ENV = "PERCEPTEYE_TRAJECTORY_DIR";
 export const TOOL_CALLS_FILENAME = "tool_calls.jsonl";
 /** Where an agent's own environment states its grade: `runner.py OUTCOME_FILENAME`. */
 export const OUTCOME_FILENAME = "outcome.json";
+/**
+ * The checks a rollout's agent recorded AS THEY LANDED (`recordCheck`), one
+ * JSON row per line beside its tool calls: `outcomes.py CHECKS_FILENAME`. A
+ * file, so a rollout cut off at its deadline still reports what it had run.
+ */
+export const CHECKS_FILENAME = "checks.jsonl";
 
 /** Keys the contract accepts, in the order `to_wire()` emits them. */
 const OPTIONAL_KEYS = [
@@ -201,4 +209,56 @@ export function takeReportedOutcome(dir) {
     /* a file we cannot remove is read again; nothing here can fix that */
   }
   return reportedOutcome(data);
+}
+
+/**
+ * Append one check row to `<dir>/checks.jsonl`. THROWS a ContractError on a
+ * malformed row (`checksToWire` says which field), so the agent learns at the
+ * call; returns false when there is no directory or the write failed -- a
+ * capture failure costs the observation, never the agent's work.
+ */
+export function appendRecordedCheck(dir, row) {
+  const [wire] = checksToWire([row]);
+  if (!dir) return false;
+  try {
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, CHECKS_FILENAME), `${JSON.stringify(wire)}\n`, "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The checks `appendRecordedCheck` wrote for one rollout: `{checks,
+ * unreadable}` -- the rows in the order they first landed, the last row for
+ * an id standing, or null when none was recorded; and how many lines could
+ * not be read (a write the deadline cut short, a row the contract refuses),
+ * which the report states as `checks_dropped`.
+ *
+ * THE PYTHON SDK READS THE SAME FILE BY THE SAME RULES
+ * (`outcomes.py read_recorded_checks`); its suite drives one table of files
+ * through both (`tests/test_recorded_checks_parity.py`). Never throws.
+ */
+export function readRecordedChecks(dir) {
+  if (!dir) return { checks: null, unreadable: 0 };
+  let text;
+  try {
+    text = readFileSync(join(dir, CHECKS_FILENAME), "utf8");
+  } catch {
+    return { checks: null, unreadable: 0 };
+  }
+  const rows = new Map();
+  let unreadable = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const [row] = checksToWire([JSON.parse(line)]);
+      rows.set(row.id, row);
+    } catch {
+      unreadable += 1;
+    }
+  }
+  if (rows.size === 0 && unreadable === 0) return { checks: null, unreadable: 0 };
+  return { checks: rows.size ? [...rows.values()] : null, unreadable };
 }

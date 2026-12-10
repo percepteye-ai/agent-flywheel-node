@@ -28,6 +28,23 @@ export interface ToolCall {
   readOnly?: boolean;
 }
 
+/** How one check the environment ran came out. */
+export type CheckStatus =
+  | "measured" | "unavailable" | "error" | "abstained" | "not_applicable";
+
+/** One check the environment ran, as `recordCheck` takes it. */
+export interface Check {
+  id: string;
+  status: CheckStatus;
+  /** A measured check's number. */
+  value?: number | null;
+  basis?: string | null;
+  required?: boolean | null;
+  establishes?:
+    | "action_taken" | "state_reached" | "output_matched"
+    | "message_communicated" | "call_returned_without_error" | null;
+}
+
 /** The model a turn calls, shaped for an OpenAI-compatible client. */
 export interface FlywheelModel {
   baseURL: string;
@@ -70,6 +87,12 @@ export interface FlywheelTurn {
   toolDescription(name: string, yours?: string): string;
   /** Record one executed tool call. Returns whether it was recorded. */
   recordToolCall(call: ToolCall): boolean;
+  /**
+   * Record one check the environment ran on this rollout, as it lands; a
+   * rollout cut off at its deadline still reports it. False in a production
+   * turn; throws on a malformed row.
+   */
+  recordCheck(check: Check): boolean;
   /** Throws `ToolCallBlocked` when the call must not run. Adapters call it. */
   guardToolCall(name: string, args?: Record<string, unknown>): Promise<void>;
   /** Report the model's input, once per turn. Adapters call it. */
@@ -97,6 +120,12 @@ export interface FlywheelOptions {
   /** `pefw_...`; default PERCEPTEYE_API_KEY, then the key `login` stored. */
   apiKey?: string;
   controlPlaneUrl?: string;
+  /**
+   * The directory whose code is this agent (agent_code_sha256). Default
+   * PERCEPTEYE_AGENT_CODE_ROOT, then the nearest project marker above the
+   * entrypoint. A path that does not exist stops rollouts, saying so.
+   */
+  agentCodeRoot?: string;
   /** Default PERCEPTEYE_AGENT_MODE, then production. */
   mode?: "training" | "production";
   /** The framework the agent is built with, for its description. Default "custom". */
@@ -181,6 +210,8 @@ export function flywheel(options?: FlywheelOptions, env?: Record<string, string 
 export function currentTurn(): FlywheelTurn | null;
 /** Record a tool call against the current turn; a no-op (false) outside one. */
 export function recordToolCall(call: ToolCall): boolean;
+/** Record a check against the current rollout; a no-op (false) outside one. */
+export function recordCheck(check: Check): boolean;
 /** A tool call refused because its rollout's lease was revoked. */
 export class ToolCallBlocked extends Error {}
 

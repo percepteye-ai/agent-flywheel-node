@@ -113,7 +113,9 @@
  *   CONSUMER  `claim` drains the outbox before every claim, in BOTH lanes --
  *             which is why `unattended.js` has no transport of its own.
  */
-import { agentCodeSha256 } from "./agent-code.js";
+import {
+  agentCode, agentCodeLine, pinnedCodeRoot, ROOT_ENV, ROOT_SETTING,
+} from "./agent-code.js";
 import { createGatewayRelay } from "./gateway-relay.js";
 import { GET_A_KEY } from "./config.js";
 import {
@@ -135,10 +137,11 @@ import { isSubagentSessionKey } from "./scope.js";
 import { percepteyeHome } from "./session.js";
 import { declareRulebook, rulesNeverSent } from "./transport.js";
 import {
-  readTrajectory, takeReportedOutcome, TOOL_CALLS_FILENAME, TRAJECTORY_DIR_ENV,
+  appendRecordedCheck, readRecordedChecks, readTrajectory, takeReportedOutcome,
+  TOOL_CALLS_FILENAME, TRAJECTORY_DIR_ENV,
 } from "./trajectory.js";
 import { createUnattendedRunner, cronTurnStarter } from "./unattended.js";
-import { CONTRACT_VERSION } from "./wire.js";
+import { CONTRACT_VERSION, TERMINATION_CLASSES } from "./wire.js";
 import {
   PROVIDER_ID, PROVIDER_TRANSPORT_API, registerFlywheelProvider,
   subscribeModelResolve,
@@ -300,6 +303,10 @@ export function createRolloutDriver({
   // out a Mission Control restart (`gateway-relay.js`). Started here; until
   // it is listening, or switched off, a rollout uses its own address.
   gatewayRelay = createGatewayRelay({ env }),
+  // The HTTP stacks this host's model-call witness watches, named on a
+  // rollout reported with no count (`uncountedEvent`); null when the counter
+  // is fed by the host's own hooks.
+  countedThrough = null,
 }) {
   if (!transport) throw new ConfigurationError("a transport is required");
   gatewayRelay?.start?.().catch?.((err) => {
@@ -1091,20 +1098,35 @@ export function createRolloutDriver({
         try { await cancel({ sessionKey, runId, rollout }); } catch { /* fenced anyway */ }
       }
       const trajectory = readTrajectory(trajectoryOf(rollout));
+      // WHAT THE AGENT HAD SAID BY THE CUT: its own file (outcome.json), and
+      // the checks it recorded as they landed. A run cut off returns nothing,
+      // and these are what say how far it got.
+      const stated = takeReportedOutcome(env?.[TRAJECTORY_DIR_ENV]);
       try {
         logger?.warn?.(
           `[agent-flywheel] rollout ${rollout.rolloutId} reached its deadline ` +
           `without an answer; reporting it deadline_exceeded.`);
       } catch { /* telemetry */ }
       const delivered = await spool.deliver(rollout, {
+        ...stated,
+        ...withRecordedChecks(stated, trajectoryOf(rollout)),
         finalText: "",
         exclusion: {
           reason: "deadline_exceeded",
           detail: `no answer ${REPORT_MARGIN_MS / 1000}s before the rollout's deadline`,
         },
+        // The SDK ended this episode, and says so: never no termination.
+        termination: stateTheCut(
+          stated.termination,
+          `the SDK stopped the agent ${REPORT_MARGIN_MS / 1000}s before the ` +
+          `rollout's deadline, to report it`),
         toolCalls: trajectory.calls ?? undefined,
         toolCallsOmittedCount: trajectory.calls === null
           ? undefined : trajectory.malformed,
+        // Its calls were cut off with it, so there is no count to give; said.
+        events: [uncountedEvent(
+          "the rollout was stopped at its deadline, before its calls could be " +
+          "counted", countedThrough)],
       });
       return delivered ? rollout : null;
     } finally {
@@ -1212,6 +1234,8 @@ export function createRolloutDriver({
       // does not throw: the failure IS the return value.
       const delivered = await spool.deliver(rollout, {
         ...stated,
+        // The checks it recorded as they landed, when its file states none.
+        ...withRecordedChecks(stated, trajectoryOf(rollout)),
         finalText,
         // `undefined` -- not reported -- when there is no trajectory, never
         // a `[]` this function did not read.
@@ -1230,6 +1254,11 @@ export function createRolloutDriver({
         // Counted from the host's provider-call lifecycle and reconciled by
         // run/call ids. Never copied from the control plane's gateway.
         llmCallCount: modelCallMeasurement.count ?? undefined,
+        // NEVER A SILENT NULL: a rollout reported without a count says why,
+        // and what was watched.
+        events: modelCallMeasurement.count === null
+          ? [uncountedEvent(modelCallMeasurement.reason, countedThrough)]
+          : undefined,
         // SDK-reconciled execution identity only. The tracker returns null on
         // absent/incomplete adapter evidence or a mixed run, and this lane
         // never manufactures policy identity from the current serving config.
@@ -1315,6 +1344,18 @@ export function createRolloutDriver({
   }
 
   /**
+   * Record one check the agent's environment ran on `ctx`'s rollout, as it
+   * landed, in that rollout's own trajectory -- THE PRODUCER half of the
+   * seam `expire` and `onAgentEnd` read (`withRecordedChecks`). False when
+   * the session runs no rollout; THROWS a ContractError on a malformed row.
+   */
+  function recordCheck(check, ctx = {}) {
+    const dir = trajectoryDirFor(ctx);
+    if (!dir) return false;
+    return appendRecordedCheck(dir, check);
+  }
+
+  /**
    * The gateway is stopping: stop every lease renewal and deadline timer.
    * A rollout still in flight is not reported -- its run is going down with
    * the gateway -- and the next start hands it back (`leases.js`); failing
@@ -1337,7 +1378,8 @@ export function createRolloutDriver({
   // different ways.
   return {
     onSessionStart, onAgentEnd, onSessionEnd, onBeforeAgentRun,
-    onBeforeToolCall, rolloutFor, route, trajectoryDirFor, reserve, release,
+    onBeforeToolCall, rolloutFor, route, trajectoryDirFor, recordCheck,
+    reserve, release,
     addressOf,
     stopTimers,
     onModelCallStarted, onModelCallEnded, onSubagentSpawned,
@@ -1373,6 +1415,54 @@ export function practiceLine(answer) {
 }
 
 /**
+ * The kind of the event a rollout carries when it is reported with no
+ * model-call count: `policy_calls.py UNCOUNTED_EVENT`, one name in both SDKs.
+ */
+export const LLM_CALLS_UNCOUNTED = "llm_calls_uncounted";
+
+/**
+ * What a rollout says about the count it is reported without: never a silent
+ * null. `reason` is the counter's own cause; `countedThrough` names what the
+ * witness watched (the framework API's HTTP stacks), when there is one.
+ */
+export function uncountedEvent(reason, countedThrough = null) {
+  const through = Array.isArray(countedThrough) ? [...countedThrough] : [];
+  const detail = "no policy call to this rollout's model URL was counted" +
+    (through.length ? ` through ${through.join(", ")}` : "") + `: ${reason}`;
+  return { kind: LLM_CALLS_UNCOUNTED, detail, counted_through: through };
+}
+
+/**
+ * A rollout the SDK cut off at its deadline ended at its time limit, and its
+ * termination says so: `time_limit`, stated by the SDK, with what the agent
+ * had itself said of its ending (`stated`, a termination it wrote before the
+ * cut) kept in the detail, never dropped. `runner.py _state_the_cut`, the
+ * same statement.
+ */
+export function stateTheCut(stated, cut) {
+  let detail = cut;
+  if (stated && typeof stated === "object" && TERMINATION_CLASSES.includes(stated.class)) {
+    detail = `${cut}; the agent reported ${stated.class} (${stated.detail || "no detail"})`;
+  }
+  return { class: "time_limit", detail: detail.slice(0, 500) };
+}
+
+/**
+ * The checks a report carries: what the agent's own file stated whole
+ * (`stated.checks`, from outcome.json) wins; otherwise the ones it recorded
+ * as they landed (`readRecordedChecks`), with every line that could not be
+ * read counted into `checksDropped`. `runner.py _attach_recorded_checks`.
+ */
+function withRecordedChecks(stated, dir) {
+  if (stated.checks !== undefined) return {};
+  const { checks, unreadable } = readRecordedChecks(dir);
+  const out = {};
+  if (checks) out.checks = checks;
+  if (unreadable) out.checksDropped = (stated.checksDropped ?? 0) + unreadable;
+  return out;
+}
+
+/**
  * Subscribe the driver. CALLED ONLY IN TRAINING MODE.
  *
  * Returns `null` when this install must not drive, having said why once. The
@@ -1399,6 +1489,10 @@ export function registerRolloutDriver(api, {
   // deadline, outbox, report -- is this one lane, never a copy of it.
   startTurn = null,
   cancel = null,
+  // The HTTP stacks the host's model-call witness watches, named on a rollout
+  // reported with no count (`uncountedEvent`). The framework API's; null for
+  // a host whose counter is fed by its own hooks.
+  countedThrough = null,
   // Who is registering (capture.js `registerTurnCapture` says why one value).
   hostIdentity = OPENCLAW_HOST,
 }) {
@@ -1503,15 +1597,19 @@ export function registerRolloutDriver(api, {
     // document. Absent otherwise: an undeclared registration is unchanged.
     Object.assign(registrationSpec, declarationRegistrationFields(declaration));
   }
-  // The agent's OWN code (agent-code.js): its entrypoint module tree, never
-  // the SDK release or how widely it is served -- the member of a
-  // measurement's identity the description cannot see. Sent only when it
-  // could be taken; the trajectories this process writes are not its code.
-  const codeSha = agentCodeSha256({
+  // The agent's OWN code (agent-code.js): its entrypoint module tree (or the
+  // root the customer pinned), never the SDK release or how widely it is
+  // served -- the member of a measurement's identity the description cannot
+  // see. Sent only when it could be taken; the trajectories this process
+  // writes are not its code. A pinned root that is not there THROWS here,
+  // before anything connects: rollouts stop, the warning naming it.
+  const code = agentCode({
+    env: process.env,
+    pinned: pinnedCodeRoot(config.agentCodeRoot, env),
     exclude: process.env.PERCEPTEYE_TRAJECTORY_DIR
       ? [process.env.PERCEPTEYE_TRAJECTORY_DIR] : [],
   });
-  if (codeSha) registrationSpec.agent_code_sha256 = codeSha;
+  if (code.sha256) registrationSpec.agent_code_sha256 = code.sha256;
   // The digest is derived from the description, so the same refusal covers it.
   if (consented && isLowerSha256(registrationFingerprint?.execution_sha256)) {
     registrationSpec.agent_execution_sha256 =
@@ -1559,6 +1657,16 @@ export function registerRolloutDriver(api, {
       return transport.register(registrationSpec);
     })()
       .then((answer) => {
+        // WHAT "THE SAME AGENT" MEANS, said where the operator sees it: the
+        // root, how it was decided and how many files it covered. The
+        // contract has no field for them, so the line is the record. A root
+        // the operator pinned is theirs to know (info); a derived one is
+        // said where it is seen (warn), with how to pin it.
+        try {
+          const say = code.decidedBy === ROOT_SETTING || code.decidedBy === ROOT_ENV
+            ? logger?.info : logger?.warn;
+          say?.call(logger, `[${pluginId}] ${agentCodeLine(code)}`);
+        } catch { /* telemetry */ }
         // Practice takes two switches: this install's mode (training, or
         // this lane would not exist) and Mission Control's "Allow practice
         // runs". The control plane names whichever is off; say it once.
@@ -1654,6 +1762,7 @@ export function registerRolloutDriver(api, {
     recordsToolCalls: true,
     // The number registration declared, so the gate holds what was promised.
     concurrency: registrationSpec.concurrency,
+    countedThrough,
   });
 
   // Failures are swallowed at the boundary: a telemetry plugin must never be

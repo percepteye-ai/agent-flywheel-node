@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
-  agentCodeSha256, digestTree, projectRoot,
+  agentCode, agentCodeLine, agentCodeSha256, digestTree, pinnedCodeRoot,
+  projectRoot,
 } from "../src/agent-code.js";
 
 // THE cross-SDK golden: the Python SDK's tests/test_agent_code.py pins the
@@ -100,4 +101,43 @@ test("the SDK's own package is never the agent's code", () => {
     "agent-flywheel/src/index.js": "export const v = '0.6.5';\n",
   });
   assert.equal(digest(root), GOLDEN);
+});
+
+// THE PINNED golden: the agent's own directory of the golden tree, which the
+// Python SDK's tests/test_agent_code.py pins to the same value.
+const PINNED_GOLDEN = "6df5d7f1f8b0c09e2408adbe32aa8f7b69b3a7654c1a552769364583e38a2059";
+
+test("a pinned root digests only the agent, the same value in both SDKs", () => {
+  // Mutation: ignore the pin -> the project root's digest, red.
+  const root = tree(GOLDEN_TREE);
+  const pinned = pinnedCodeRoot(join(root, "agent"), {});
+  assert.equal(pinned.decidedBy, "agentCodeRoot");
+  const code = agentCode({ pinned });
+  assert.deepEqual([code.sha256, code.files], [PINNED_GOLDEN, 3]);
+  tree({ "tests/test_agent.py": "def test_x():\n    pass\n" }, root);
+  assert.equal(agentCode({ pinned }).sha256, PINNED_GOLDEN);
+  const derived = agentCode({ env: {}, argv: ["node", join(root, "agent", "serve.py")] });
+  assert.notEqual(derived.sha256, PINNED_GOLDEN);
+  assert.match(derived.decidedBy, /holding pyproject\.toml/);
+});
+
+test("the setting wins over the environment, and a relative pin is read from here", () => {
+  const root = tree(GOLDEN_TREE);
+  const env = { PERCEPTEYE_AGENT_CODE_ROOT: root };
+  assert.equal(pinnedCodeRoot(null, env).decidedBy, "PERCEPTEYE_AGENT_CODE_ROOT");
+  assert.equal(pinnedCodeRoot(join(root, "agent"), env).decidedBy, "agentCodeRoot");
+  assert.equal(pinnedCodeRoot("  ", {}), null);
+  // agentCodeSha256 reads the environment's pin.
+  assert.equal(agentCodeSha256({
+    env: { PERCEPTEYE_AGENT_CODE_ROOT: join(root, "agent") }, argv: ["node"] }), PINNED_GOLDEN);
+});
+
+test("no digest is said with its reason", () => {
+  const root = tree({ "agent/data.json": "{}\n" });
+  const code = agentCode({ pinned: { root: join(root, "agent"), decidedBy: "agentCodeRoot" } });
+  assert.equal(code.sha256, null);
+  assert.equal(code.reason, "no code file under it");
+  assert.match(agentCodeLine(code), /no digest sent under .* \(no code file under it\)/);
+  assert.match(agentCodeLine(agentCode({ env: {}, argv: ["node"] })),
+    /\(the entrypoint's source file cannot be found\).*Pin it with/);
 });

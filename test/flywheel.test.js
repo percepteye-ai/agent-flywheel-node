@@ -2,12 +2,13 @@ import "./support/home.js";
 import { testEnv } from "./support/home.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import diagnostics from "node:diagnostics_channel";
+import { createServer, request as httpRequest } from "node:http";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 import {
-  currentTurn, flywheel, recordToolCall, ToolCallBlocked,
+  currentTurn, flywheel, recordCheck, recordToolCall, ToolCallBlocked,
 } from "../src/index.js";
 import { flywheelMiddleware } from "../src/adapters/ai-sdk.js";
 import { applyToolDescriptions } from "../src/adapters/langchain.js";
@@ -390,6 +391,12 @@ describe("flywheel().serve(): training rollouts through the one rollout lane", (
       assert.equal(report.final_text, "answered from somewhere else");
       assert.equal(report.llm_call_count, undefined,
         "no observed call is no count, never a claimed zero");
+      // AND SAID, by name: what was watched, and why there is no count.
+      // Mutation: drop the event from onAgentEnd -> red.
+      const [event] = report.events;
+      assert.equal(event.kind, "llm_calls_uncounted");
+      assert.deepEqual(event.counted_through, ["fetch/undici", "node:http"]);
+      assert.match(event.detail, /through fetch\/undici, node:http: no provider-call start/);
     } finally {
       await cp.close();
     }
@@ -410,13 +417,122 @@ describe("flywheel().serve(): training rollouts through the one rollout lane", (
     }
   });
 
-  it("puts fetch back when serve() returns", async () => {
+  it("leaves fetch alone and stops watching when serve() returns", async () => {
     const before = globalThis.fetch;
+    const channels = ["undici:request:create", "http.client.request.start"];
     const cp = await fakeControlPlane({ rollouts: [rollout("r7", "a")] });
     try {
       const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
-      await fw.serve(async () => "x", { maxRollouts: 1 });
+      let during = null;
+      await fw.serve(async () => {
+        assert.equal(globalThis.fetch, before, "fetch is never replaced");
+        during = channels.map((c) => diagnostics.channel(c).hasSubscribers);
+        return "x";
+      }, { maxRollouts: 1 });
+      assert.deepEqual(during, [true, true]);
       assert.equal(globalThis.fetch, before);
+      assert.deepEqual(channels.map((c) => diagnostics.channel(c).hasSubscribers), [false, false]);
+    } finally {
+      await cp.close();
+    }
+  });
+
+  it("counts a client that took fetch BEFORE serve() started, and node:http clients", async () => {
+    // The OpenAI and Anthropic SDKs read `fetch` once, when the client is
+    // CONSTRUCTED -- before serve(), in the ordinary layout. Wrapping
+    // globalThis.fetch during serve() never saw them, and every rollout was
+    // held out as llm_calls_unobserved. Mutation: back to the fetch wrapper
+    // -> no count, red.
+    class EarlyClient {
+      constructor() { this.fetch = globalThis.fetch; }
+      create(baseURL) {
+        return this.fetch.call(undefined, `${baseURL}/chat/completions`, {
+          method: "POST", body: "{}", headers: { "content-type": "application/json" },
+        });
+      }
+    }
+    const client = new EarlyClient();
+    const viaHttp = (baseURL) => new Promise((resolve, reject) => {
+      const req = httpRequest(`${baseURL}/chat/completions`, {
+        method: "POST", headers: { "content-type": "application/json" },
+      }, (res) => { res.resume(); res.on("end", resolve); });
+      req.on("error", reject);
+      req.end("{}");
+    });
+    const cp = await fakeControlPlane({ rollouts: [rollout("r8", "a")] });
+    try {
+      const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
+      await fw.serve(async (t) => {
+        await (await client.create(t.model.baseURL)).text();
+        await viaHttp(t.model.baseURL);
+        // Not the policy: neither stack counts it.
+        await viaHttp(`${t.model.baseURL}/hosted/judge`);
+        return "x";
+      }, { maxRollouts: 1 });
+      const [report] = cp.seen.reports;
+      assert.equal(report.llm_call_count, 2);
+      assert.equal(report.events, undefined, "a whole count needs no statement");
+      assert.equal(cp.seen.llm, 2);
+      assert.equal(cp.seen.hosted, 1);
+    } finally {
+      await cp.close();
+    }
+  });
+
+  it("reports the checks recorded before its deadline cut, and says the SDK cut it", async () => {
+    // A rollout cut off at its deadline returns nothing; the checks it had
+    // recorded are what say how far it got. Mutations: skip the recorded
+    // checks in expire -> no checks, red; drop stateTheCut -> no
+    // termination, red.
+    const cut = (base) => ({
+      ...rollout("r9", "a")(base),
+      deadline_ts: Date.now() / 1000 + 10 + 0.8,
+    });
+    const cp = await fakeControlPlane({ rollouts: [cut] });
+    try {
+      const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
+      await fw.serve(async (t) => {
+        assert.equal(t.recordCheck({ id: "db_state", status: "measured", value: 0, basis: "env" }), true);
+        assert.equal(recordCheck({ id: "reply_sent", status: "measured", value: 1 }), true);
+        t.recordCheck({ id: "db_state", status: "measured", value: 0.5, basis: "env" });
+        await new Promise((resolve) => t.signal.addEventListener("abort", resolve));
+        return "late";
+      }, { maxRollouts: 1 });
+      // The cut is reported by the deadline's own path, which the abort
+      // that ends the agent can outrun.
+      for (let i = 0; i < 100 && cp.seen.reports.length === 0; i += 1) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const [report] = cp.seen.reports;
+      assert.equal(report.exclusion.reason, "deadline_exceeded");
+      assert.deepEqual(report.checks, [
+        { id: "db_state", status: "measured", value: 0.5, basis: "env" },
+        { id: "reply_sent", status: "measured", value: 1 },
+      ]);
+      assert.deepEqual(report.termination, {
+        class: "time_limit",
+        detail: "the SDK stopped the agent 10s before the rollout's deadline, to report it",
+      });
+      assert.equal(report.events[0].kind, "llm_calls_uncounted");
+    } finally {
+      await cp.close();
+    }
+  });
+
+  it("reports recorded checks from a finished rollout, and records none outside one", async () => {
+    const cp = await fakeControlPlane({ rollouts: [rollout("r10", "a")] });
+    try {
+      const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
+      assert.equal(recordCheck({ id: "x", status: "measured", value: 1 }), false);
+      await fw.serve(async (t) => {
+        assert.throws(() => t.recordCheck({ id: "x", status: "finished" }), /status must be one of/);
+        t.recordCheck({ id: "x", status: "measured", value: 1 });
+        return "done";
+      }, { maxRollouts: 1 });
+      const [report] = cp.seen.reports;
+      assert.deepEqual(report.checks, [{ id: "x", status: "measured", value: 1 }]);
+      assert.equal(report.termination, undefined, "a finished rollout states no cut");
+      assert.equal(await fw.turn("hi", (t) => String(t.recordCheck({ id: "y", status: "measured" }))), "false");
     } finally {
       await cp.close();
     }

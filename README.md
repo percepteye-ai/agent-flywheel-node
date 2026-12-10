@@ -154,6 +154,20 @@ await fw.serve(runAgent, { maxRollouts: 8 });
 
 `fw.serve(fn)` claims one task at a time and hands it to `fn` as `t.input`. In a rollout, `t.model` is always set: it is the checkpoint being trained, served through that rollout's own gateway, and **your agent must call it**. A rollout answered by any other model would be scored as the checkpoint's. Then `fw.serve` reports the answer, the tool calls and an independently observed count of the model calls. A call that throws is reported as a failed attempt, never dropped. `t.signal` aborts if the control plane revokes the rollout or its deadline passes. `fw.serve` resolves after `maxRollouts`, when its `signal` aborts, or on `fw.close()`.
 
+**The model calls are counted below the client**, through Node's diagnostics channels for `fetch`/`undici` and `node:http`, so a client built before `fw.serve()` started (the OpenAI and Anthropic SDKs keep the `fetch` they were constructed with) is counted like any other. A rollout reported without a count carries an `llm_calls_uncounted` event saying why and what was watched; it is never reported as zero calls.
+
+**Record each check your environment runs as it lands**, and a rollout cut off at its deadline still reports it:
+
+```ts
+await fw.serve(async (t) => {
+  // ...
+  t.recordCheck({ id: "order_cancelled", status: "measured", value: 1, basis: "database" });
+  // ...
+});
+```
+
+`recordCheck` (also exported, like `recordToolCall`) takes one row of a report's `checks`: `id`, `status` (`measured`, `unavailable`, `error`, `abstained`, `not_applicable`), and optionally `value`, `basis`, `required`, `establishes`. Recording an id again replaces its row. A rollout the SDK stops at its deadline is reported `deadline_exceeded` with every check recorded up to the cut, and its `termination` is `time_limit`, stated by the SDK; a termination the agent had stated is kept in its detail. A malformed row throws; outside a rollout `recordCheck` returns `false`. It is the Python SDK's `record_check`, and both read the recorded file by the same rules.
+
 > [!IMPORTANT]
 > **Training takes two switches, one on each side.** `PERCEPTEYE_AGENT_MODE=training` on this process says it may run practice tasks. **Allow practice runs** on the agent in Mission Control (an org admin) says the platform may send them. With either off, no practice task runs: `fw.serve()` refuses in production mode and names the switch, and the startup line names Mission Control's half when that one is off.
 
@@ -616,6 +630,7 @@ Every setting is an option of `flywheel()` and, where shown, an environment vari
 | `apiKey` | `PERCEPTEYE_API_KEY` | *(none)*, then the key `login` stored for this `agentId` on this control plane | the consent boundary, from [launch.percepteye.ai](https://launch.percepteye.ai/onboard/agent-sdk) or `npx @percepteye/agent-flywheel login`. Without it nothing leaves the machine: no registration, no claim, no report, no control-plane read |
 | `mode` | `PERCEPTEYE_AGENT_MODE` | `production` | `training` lets `fw.serve()` claim rollouts; `production` claims none, captures the turns you serve, and hands over the approved pair. An unreadable value degrades to `production` and says so |
 | `controlPlaneUrl` | `PERCEPTEYE_CONTROL_PLANE_URL` | `https://launch.percepteye.ai/api/flywheel/v1` | the control plane this process talks to |
+| `agentCodeRoot` | `PERCEPTEYE_AGENT_CODE_ROOT` | the nearest directory above the entrypoint holding `pyproject.toml`, `setup.py`, `setup.cfg`, `package.json` or `.git` | the directory whose code is this agent. See below |
 | `framework` | *(option only)* | `custom` | the framework the agent is built with, recorded in its description (`ai-sdk`, `langchain`, …) |
 | `capture` | `PERCEPTEYE_CAPTURE` | on | `0`/`false`/`no`/`off` records nothing and claims nothing, in either mode |
 | `applyPrompt` | `PERCEPTEYE_APPLY_PROMPT` | on | `0` never fetches the prompt text; `t.systemPrompt(yours)` returns yours |
@@ -658,6 +673,14 @@ flywheel({ agentId: "support-agent", rules: [
 - **Declared once per start**, on their own route (`POST /agents/{id}/rulebook`), after the agent registers — never ahead of the approved serving policy, so a rulebook route that is slow or down delays nothing else. A process that cannot send them (no API key, `capture` off) says so at startup. It is the Python SDK's `rules=`, and the two send the same bytes under the same idempotency key.
 - **The last writer wins.** Every start that sets `rules` declares them again: the same rules change nothing, different rules become a new version. Leaving `rules` unset leaves whatever is in force alone; `[]` retracts it. A Product admin can also set them through Mission Control's API (`PUT /api/v2/products/{product_id}/rulebook`).
 - **The control plane decides what a rule may be**, and says which rule it refused and why; the SDK refuses only a value that is not a list of strings. The agent must be declared by exactly one Product, or nothing is written.
+
+**`agentCodeRoot`** decides when a measurement of your agent goes stale. Registration sends `agent_code_sha256`, a digest of the agent's code files, and a measurement is reused only while it is unchanged. Unset, the files are those under the nearest project marker above the entrypoint (the program this process runs, or `PERCEPTEYE_AGENT_CODE_ENTRY`); in a repository whose agent has no marker of its own that is the whole repository, so editing a test or a data script beside the agent makes it another agent. Registration logs which tree it digested, how the root was decided and how many files it covered:
+
+```text
+[agent-flywheel] agent code: 412 file(s) under /srv/repo (the nearest directory above the entrypoint holding .git), digested as agent_code_sha256 3f2a9c01be7d. Pin it with agentCodeRoot or PERCEPTEYE_AGENT_CODE_ROOT.
+```
+
+Pin it to the agent's own directory with `agentCodeRoot` or `PERCEPTEYE_AGENT_CODE_ROOT`, the Python SDK's variable for the same pin. A pinned root that does not exist stops rollouts at startup, saying so; it is never replaced by a guess.
 
 Three more environment variables name directories. `PERCEPTEYE_HOME` relocates everything this package writes (default `~/.percepteye`): the production turn capture under `$PERCEPTEYE_HOME/captured/<agentId>/`, the training outbox under `$PERCEPTEYE_HOME/outbox/<agentId>/`, the leases of the rollouts it is running under `$PERCEPTEYE_HOME/leases/<agentId>/`, and each rollout's tool outcomes under `$PERCEPTEYE_HOME/trajectories/<agentId>/<rolloutId>/`, reported with its result and then removed. `PERCEPTEYE_CAPTURE_DIR` overrides just the capture directory. `PERCEPTEYE_TRAJECTORY_DIR` is where the agent's description is written.
 

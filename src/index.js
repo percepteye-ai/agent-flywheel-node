@@ -489,6 +489,7 @@ export function register(api, pluginConfig = {}, env = process.env, host = {}) {
         // starts rollout turns through its cron seam.
         startTurn: host?.startTurn ?? null,
         cancel: host?.cancel ?? null,
+        countedThrough: host?.countedThrough ?? null,
         hostIdentity,
       });
     } catch (err) {
@@ -650,7 +651,7 @@ export default {
 // THE FRAMEWORK API: the same lanes, for an agent with no plugin host -- the
 // Vercel AI SDK, LangChain.js, Mastra, the OpenAI SDK, plain code.
 export {
-  currentTurn, flywheel, recordToolCall, ToolCallBlocked,
+  currentTurn, flywheel, recordCheck, recordToolCall, ToolCallBlocked,
 } from "./flywheel.js";
 // One-line model-client wrappers, for an agent that calls a provider's client
 // directly: every model call of a turn on its model boundary, observe only.

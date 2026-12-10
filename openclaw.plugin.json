@@ -27,6 +27,11 @@
         "format": "uri",
         "description": "Override the control-plane base URL."
       },
+      "agentCodeRoot": {
+        "type": "string",
+        "minLength": 1,
+        "description": "The directory whose code IS this agent, for agent_code_sha256: the digest a measurement of the agent is reused under. Unset means PERCEPTEYE_AGENT_CODE_ROOT, then the nearest directory above the entrypoint holding a project marker (pyproject.toml, setup.py, setup.cfg, package.json, .git) -- in a repository whose agent has no marker of its own, the whole repository. A path that does not exist stops rollouts, saying so."
+      },
       "capture": {
         "type": [
           "string",
