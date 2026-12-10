@@ -118,6 +118,16 @@ describe("independent model-call accounting", () => {
     counter.markUncertain("s", "a subagent sampled elsewhere");
     assert.deepEqual(counter.cut("s", "r"), {
       count: null, reason: "a subagent sampled elsewhere" });
+    // Corrupt evidence is refused at the cut as at the end: an answered call
+    // beside it does not make it a count. Mutation: skip the `invalid`
+    // check at the cut -> 1, red.
+    counter.begin("s");
+    counter.observeStarted({ runId: "r", callId: "a", sessionKey: "s" });
+    counter.observeEnded(completed("r", "a", "s"));
+    counter.observeStarted({ runId: "r", callId: "a", sessionKey: "s" });
+    const corrupt = counter.cut("s", "r");
+    assert.equal(corrupt.count, null);
+    assert.match(corrupt.reason, /duplicated/);
   });
 
   it("keeps concurrent host runs separate by run and session identity", () => {

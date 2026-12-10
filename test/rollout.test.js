@@ -1359,6 +1359,18 @@ describe("the claim / deliver / report loop", () => {
     assert.equal(custom.llmCallCount, undefined);
     assert.equal(custom.events[0].kind, "llm_calls_uncounted");
     assert.match(custom.events[0].detail, /stopped at its deadline: no model-call observer/);
+
+    // A custom counter's cut is held to the count rule `finish` is: no
+    // negative or fractional number goes out as llm_call_count. Mutation:
+    // drop the check -> 1.5 reported, red.
+    for (const count of [-1, 1.5, "2"]) {
+      const invalid = await cutAt({
+        begin() { return true; }, abandon() { return true; },
+        cut() { return { count, reason: null }; },
+      });
+      assert.equal(invalid.llmCallCount, undefined, String(count));
+      assert.match(invalid.events[0].detail, /returned an invalid count/);
+    }
   });
 
   it("keeps what the agent's file said at the deadline cut: its checks win, its ending is in the detail", async () => {
