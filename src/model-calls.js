@@ -7,9 +7,32 @@
  * never reads a gateway count and never derives a count from transcript
  * messages. Missing, duplicate, cross-session, or unterminated evidence
  * yields no count rather than a guess.
+ *
+ * THE RULE, one in both SDKs (`answered` here, `policy_calls.answered` in
+ * Python): a call is counted when it was ANSWERED below 400. A call answered
+ * 400 or above, or never answered (the connection failed), ends `error`: it
+ * is not counted, and it does not void the calls that were answered. That is
+ * what the count is compared with -- the control plane reconciles it against
+ * the completions its gateway RECORDED for the rollout, and the gateway
+ * records one only for a call it answered; a refusal is passed back as an
+ * error and stored nowhere. Withholding the whole count for one refused call
+ * held a rollout out of training as `llm_calls_unobserved` when both counts
+ * would have agreed.
  */
 
 const MAX_PENDING_RUNS = 1024;
+
+/**
+ * THE predicate a model call is counted by: it was answered, below 400.
+ * `policy_calls.answered` in the Python SDK; the cross-SDK parity test
+ * (`tests/test_policy_call_count_parity.py` there) drives both.
+ */
+export function answered(status) {
+  let n = null;
+  if (typeof status === "number") n = status;
+  else if (typeof status === "string" && /^\s*[+-]?\d+\s*$/.test(status)) n = Number(status);
+  return n !== null && Number.isFinite(n) && n < 400;
+}
 
 const nonempty = (value) => (
   typeof value === "string" && value.trim() ? value.trim() : null
@@ -205,15 +228,61 @@ export function createModelCallCounter() {
         reason: "one or more model calls had no observed terminal event",
       };
     }
-    for (const outcome of record.ended.values()) {
-      if (outcome !== "completed") {
-        return {
-          count: null,
-          reason: "one or more model calls ended in error",
-        };
-      }
+    return answeredCount(record);
+  }
+
+  /**
+   * The SDK cut the rollout off at its deadline: the calls answered UP TO
+   * THE CUT, consumed exactly once. A call still in flight was not answered
+   * and is not counted -- the Python runner's cut reads its count the same
+   * way -- so unlike `finish`, an unterminated call does not void the rest.
+   */
+  function cut(sessionKey, runId) {
+    const key = nonempty(sessionKey);
+    if (key === null) {
+      return { count: null, reason: "the rollout had no session identity" };
     }
-    return { count: record.started.size, reason: null };
+    const lifecycle = active.get(key);
+    active.delete(key);
+    const id = nonempty(runId);
+    const record = id === null ? undefined : runs.get(id);
+    cleanupSession(key);
+    if (lifecycle === undefined) {
+      return { count: null, reason: "no model-call observation lifecycle was active" };
+    }
+    if (lifecycle.uncertain !== null) {
+      return { count: null, reason: lifecycle.uncertain };
+    }
+    if (record === undefined || record.started.size === 0) {
+      return {
+        count: null,
+        reason: "no provider-call start was observed before the cut",
+      };
+    }
+    if (record.invalid !== null) return { count: null, reason: record.invalid };
+    if (record.sessionKey !== key) {
+      return {
+        count: null,
+        reason: "model-call evidence belonged to a different session",
+      };
+    }
+    return answeredCount(record);
+  }
+
+  /** `record`'s answered calls (THE RULE above); never an asserted zero. */
+  function answeredCount(record) {
+    let count = 0;
+    for (const outcome of record.ended.values()) {
+      if (outcome === "completed") count += 1;
+    }
+    if (count === 0) {
+      return {
+        count: null,
+        reason: "no model call was answered: every one observed ended in error " +
+          "or was still in flight",
+      };
+    }
+    return { count, reason: null };
   }
 
   return {
@@ -223,6 +292,7 @@ export function createModelCallCounter() {
     observeStarted,
     observeEnded,
     finish,
+    cut,
     get activeCount() { return active.size; },
   };
 }

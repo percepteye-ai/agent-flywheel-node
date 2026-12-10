@@ -1093,7 +1093,11 @@ export function createRolloutDriver({
       activeRuns.delete(sessionKey);
       if (!runStarted) blockNextRun.add(sessionKey);
       else revokedRuns.set(sessionKey, runId ?? null);
-      try { modelCalls?.abandon?.(sessionKey); } catch { /* evidence cleanup */ }
+      // THE CALLS ANSWERED UP TO THE CUT, read before the run is cancelled:
+      // the Python runner reports the count its cut reached the same way
+      // (the in-process cut, and a killed child's `policy_calls.json`). A
+      // call still in flight was never answered and is not in it.
+      const measured = cutModelCalls(sessionKey, runId);
       if (cancel) {
         try { await cancel({ sessionKey, runId, rollout }); } catch { /* fenced anyway */ }
       }
@@ -1123,10 +1127,14 @@ export function createRolloutDriver({
         toolCalls: trajectory.calls ?? undefined,
         toolCallsOmittedCount: trajectory.calls === null
           ? undefined : trajectory.malformed,
-        // Its calls were cut off with it, so there is no count to give; said.
-        events: [uncountedEvent(
-          "the rollout was stopped at its deadline, before its calls could be " +
-          "counted", countedThrough)],
+        llmCallCount: measured.count ?? undefined,
+        // NEVER A SILENT NULL: only a cut with no answered call to count says
+        // so, with the counter's own cause.
+        events: measured.count === null
+          ? [uncountedEvent(
+            `the rollout was stopped at its deadline: ${measured.reason}`,
+            countedThrough)]
+          : undefined,
       });
       return delivered ? rollout : null;
     } finally {
@@ -1135,6 +1143,33 @@ export function createRolloutDriver({
       dropTrajectory(rollout);
       leases.release(rollout);
     }
+  }
+
+  /**
+   * The model calls a rollout cut at its deadline had answered, consumed
+   * (`modelCalls.cut`). A counter without `cut` (a custom one) or one that
+   * throws yields no count, and says why.
+   */
+  function cutModelCalls(sessionKey, runId) {
+    let measured;
+    try {
+      measured = typeof modelCalls?.cut === "function"
+        ? modelCalls.cut(sessionKey, runId ?? null)
+        : null;
+    } catch (err) {
+      measured = {
+        count: null, reason: `the model-call observer failed: ${err?.message ?? err}`,
+      };
+    }
+    if (measured === null || typeof measured !== "object") {
+      try { modelCalls?.abandon?.(sessionKey); } catch { /* evidence cleanup */ }
+      return { count: null, reason: "no model-call observer could read a count at the cut" };
+    }
+    if (measured.count !== null
+        && (!Number.isInteger(measured.count) || measured.count < 0)) {
+      return { count: null, reason: "the model-call observer returned an invalid count" };
+    }
+    return measured;
   }
 
   /**

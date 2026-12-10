@@ -1317,6 +1317,50 @@ describe("the claim / deliver / report loop", () => {
     assert.equal(tx.calls.report.length, 1);
   });
 
+  it("reports the model calls answered by the deadline cut, and says why when a counter cannot", async () => {
+    // The cut used to abandon the count with the run. Mutation: abandon it
+    // again -> undefined, red. A counter with no `cut` (a custom one) still
+    // reports, without a count, and says so -- never throws the report away.
+    const cutAt = async (modelCalls) => {
+      let t = 1_000_000;
+      const timers = [];
+      const tx = fakeTransport({
+        claim: async () => ({ rollouts: [{
+          rolloutId: "r-cut", turnInput: "x", deadlineTs: (t + 60_000) / 1000,
+        }] }),
+      });
+      const d = createRolloutDriver({
+        env: testEnv(), transport: tx, now: () => t,
+        enqueue: async () => ({ enqueued: true }), cancel: async () => true,
+        ...(modelCalls ? { modelCalls } : {}),
+        heartbeatScheduler: (callback, delayMs) => {
+          timers.push({ callback, delayMs });
+          return timers.at(-1);
+        },
+        heartbeatCanceller(timer) { timer.cancelled = true; },
+      });
+      await d.onSessionStart({ sessionKey: "s1" });
+      d.onBeforeAgentRun({}, { sessionKey: "s1", runId: "run-1" });
+      for (const [callId, outcome] of [["a", "completed"], ["b", "error"], ["c", null]]) {
+        d.onModelCallStarted({ runId: "run-1", callId, sessionKey: "s1" });
+        if (outcome) d.onModelCallEnded({ runId: "run-1", callId, sessionKey: "s1", outcome });
+      }
+      t += 50_000;
+      await timers.at(-1).callback();
+      await new Promise((r) => setImmediate(r));
+      return tx.calls.report[0][1];
+    };
+    const counted = await cutAt(null);
+    assert.equal(counted.exclusion.reason, "deadline_exceeded");
+    assert.equal(counted.llmCallCount, 1, "the answered call; not the refused or in-flight one");
+    assert.equal(counted.events, undefined);
+
+    const custom = await cutAt({ begin() { return true; }, abandon() { return true; } });
+    assert.equal(custom.llmCallCount, undefined);
+    assert.equal(custom.events[0].kind, "llm_calls_uncounted");
+    assert.match(custom.events[0].detail, /stopped at its deadline: no model-call observer/);
+  });
+
   it("keeps what the agent's file said at the deadline cut: its checks win, its ending is in the detail", async () => {
     // The Python runner's `_state_the_cut` and `_attach_recorded_checks`,
     // the same rules. Mutations: let recorded checks replace the file's ->

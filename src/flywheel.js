@@ -38,6 +38,7 @@ import { ConfigurationError } from "./errors.js";
 import { nowUnixNano } from "./genai-otlp.js";
 import { PLUGIN_ID } from "./config.js";
 import { register as registerPlugin } from "./index.js";
+import { answered } from "./model-calls.js";
 import { PROVIDER_ID, TOOL_DESCRIPTIONS } from "./policy.js";
 import { normalizeAgentId } from "./scope.js";
 
@@ -622,13 +623,17 @@ const COUNTED_CLIENTS = Object.freeze(["fetch/undici", "node:http"]);
  * never counted, and every rollout was held out with nothing saying why. The
  * channels are the request itself, whoever holds a reference to what.
  *
+ * A call is counted when it is answered below 400 (`model-calls.js
+ * answered`, THE rule both SDKs count by); one refused or never answered is
+ * not, and does not void the rest.
+ *
  * Only matching requests are touched. `<llm_url>/hosted/...` is the
  * rollout's route to models that are NOT the policy (simulators, judges), so
  * it is not counted. A client on neither stack is not seen, and the rollout
  * is reported with no count rather than a wrong one, and says so
  * (`COUNTED_CLIENTS`).
  */
-function createModelCallWitness(getDriver) {
+export function createModelCallWitness(getDriver) {
   const watched = new Map();
   /** request object -> its open call */
   const open = new WeakMap();
@@ -668,12 +673,12 @@ function createModelCallWitness(getDriver) {
     ["undici:request:create", ({ request }) => begin(
       request, `${request?.origin ?? ""}${request?.path ?? ""}`, request?.method)],
     ["undici:request:headers", ({ request, response }) => end(
-      request, Number(response?.statusCode) < 400)],
+      request, answered(response?.statusCode))],
     ["undici:request:error", ({ request }) => end(request, false)],
     ["http.client.request.start", ({ request }) => begin(
       request, httpUrl(request), request?.method)],
     ["http.client.response.finish", ({ request, response }) => end(
-      request, Number(response?.statusCode) < 400)],
+      request, answered(response?.statusCode))],
     ["http.client.request.error", ({ request }) => end(request, false)],
   ];
   return {

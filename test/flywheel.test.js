@@ -539,10 +539,12 @@ describe("flywheel().serve(): training rollouts through the one rollout lane", (
     }
   });
 
-  it("does not count a model call the gateway refused, on either stack, and says so", async () => {
-    // A call answered >= 400 served no completion: the count is withheld
-    // (the measurement's own cause), never one that includes it. Mutation:
-    // read every response as completed on either stack -> a count, red.
+  it("counts the calls answered and not one the gateway refused, on either stack", async () => {
+    // A call answered >= 400 served no completion, so the gateway recorded
+    // none: it is not in the count, and it does not void the calls that were
+    // answered (THE rule both SDKs count by, `model-calls.js answered`).
+    // Mutations: read every response as completed -> 3, red; withhold the
+    // whole count when one call errored -> undefined, red.
     const viaHttp = (url) => new Promise((resolve, reject) => {
       const req = httpRequest(url, {
         method: "POST", headers: { "content-type": "application/json" },
@@ -556,22 +558,78 @@ describe("flywheel().serve(): training rollouts through the one rollout lane", (
     try {
       const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
       await fw.serve(async (t) => {
-        const url = `${t.model.baseURL}/refused/chat/completions`;
-        if (t.input === "fetch") {
-          await (await fetch(url, { method: "POST", body: "{}" })).text();
-        } else {
-          await viaHttp(url);
-        }
+        const call = async (path) => {
+          const url = `${t.model.baseURL}${path}`;
+          if (t.input === "fetch") {
+            await (await fetch(url, { method: "POST", body: "{}" })).text();
+          } else {
+            await viaHttp(url);
+          }
+        };
+        await call("/chat/completions");
+        await call("/refused/chat/completions");
+        await call("/chat/completions");
         return "x";
       }, { maxRollouts: 2 });
-      assert.equal(cp.seen.llm, 2);
+      assert.equal(cp.seen.llm, 6);
       assert.equal(cp.seen.reports.length, 2);
       for (const report of cp.seen.reports) {
-        assert.equal(report.llm_call_count, undefined, report.id);
-        const [event] = report.events;
-        assert.equal(event.kind, "llm_calls_uncounted");
-        assert.match(event.detail, /ended in error/);
+        assert.equal(report.llm_call_count, 2, report.id);
+        assert.equal(report.events, undefined, report.id);
       }
+    } finally {
+      await cp.close();
+    }
+  });
+
+  it("says why when every call the gateway was sent was refused", async () => {
+    // Nothing answered is no count, never an asserted zero, and said.
+    const cp = await fakeControlPlane({ rollouts: [rollout("r13", "a")] });
+    try {
+      const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
+      await fw.serve(async (t) => {
+        await (await fetch(`${t.model.baseURL}/refused/chat/completions`, {
+          method: "POST", body: "{}" })).text();
+        return "x";
+      }, { maxRollouts: 1 });
+      const [report] = cp.seen.reports;
+      assert.equal(report.llm_call_count, undefined);
+      const [event] = report.events;
+      assert.equal(event.kind, "llm_calls_uncounted");
+      assert.match(event.detail, /no model call was answered/);
+    } finally {
+      await cp.close();
+    }
+  });
+
+  it("reports the calls answered before its deadline cut", async () => {
+    // The cut used to drop the count with the run, so a rollout that ran
+    // out of time was held out as llm_calls_unobserved however many calls
+    // the gateway had served. Mutation: abandon the count at the cut (the
+    // old path) -> undefined and an event, red.
+    const cut = (base) => ({
+      ...rollout("r14", "a")(base),
+      deadline_ts: Date.now() / 1000 + 10 + 0.8,
+    });
+    const cp = await fakeControlPlane({ rollouts: [cut] });
+    try {
+      const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
+      await fw.serve(async (t) => {
+        for (const path of ["/chat/completions", "/refused/chat/completions",
+          "/chat/completions"]) {
+          await (await fetch(`${t.model.baseURL}${path}`, {
+            method: "POST", body: "{}" })).text();
+        }
+        await new Promise((resolve) => t.signal.addEventListener("abort", resolve));
+        return "late";
+      }, { maxRollouts: 1 });
+      for (let i = 0; i < 100 && cp.seen.reports.length === 0; i += 1) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const [report] = cp.seen.reports;
+      assert.equal(report.exclusion.reason, "deadline_exceeded");
+      assert.equal(report.llm_call_count, 2);
+      assert.equal(report.events, undefined);
     } finally {
       await cp.close();
     }

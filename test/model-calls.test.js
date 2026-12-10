@@ -2,7 +2,7 @@ import { testEnv } from "./support/home.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { createModelCallCounter } from "../src/model-calls.js";
+import { answered, createModelCallCounter } from "../src/model-calls.js";
 import {
   createRolloutDriver, registerRolloutDriver,
 } from "../src/rollout.js";
@@ -39,7 +39,7 @@ describe("independent model-call accounting", () => {
     assert.match(result.reason, /no provider-call start/);
   });
 
-  it("fails closed on duplicates, missing terminals, errors, and mixed sessions", () => {
+  it("fails closed on duplicates, missing terminals, nothing answered, and mixed sessions", () => {
     for (const corrupt of [
       (counter) => {
         counter.observeStarted({ runId: "r", callId: "c", sessionKey: "s" });
@@ -65,6 +65,59 @@ describe("independent model-call accounting", () => {
       corrupt(counter);
       assert.equal(counter.finish("s", { runId: "r" }).count, null);
     }
+  });
+
+  it("counts the calls answered and not one that ended in error, which voids nothing", () => {
+    // THE rule (`answered`): the gateway records a completion only for a
+    // call it answered, so an errored call is in neither count. Mutation:
+    // withhold the count when any call errored -> null, red.
+    const counter = createModelCallCounter();
+    counter.begin("s");
+    for (const [callId, outcome] of [["a", "completed"], ["b", "error"], ["c", "completed"]]) {
+      counter.observeStarted({ runId: "r", callId, sessionKey: "s" });
+      counter.observeEnded({ runId: "r", callId, sessionKey: "s", outcome });
+    }
+    assert.deepEqual(counter.finish("s", { runId: "r" }), { count: 2, reason: null });
+  });
+
+  it("answers below 400 only", () => {
+    // The cross-SDK table is `tests/test_policy_call_count_parity.py`.
+    assert.deepEqual(
+      [200, 304, 399, 400, 429, 500, undefined, null, "x", true].map(answered),
+      [true, true, true, false, false, false, false, false, false, false],
+    );
+  });
+
+  it("at the cut, counts the calls answered so far, never one still in flight", () => {
+    // Mutation: void the count for an unterminated call at the cut -> null, red.
+    const counter = createModelCallCounter();
+    counter.begin("s");
+    counter.observeStarted({ runId: "r", callId: "a", sessionKey: "s" });
+    counter.observeEnded(completed("r", "a", "s"));
+    counter.observeStarted({ runId: "r", callId: "b", sessionKey: "s" });
+    counter.observeEnded({ runId: "r", callId: "b", sessionKey: "s", outcome: "error" });
+    counter.observeStarted({ runId: "r", callId: "c", sessionKey: "s" });
+    assert.deepEqual(counter.cut("s", "r"), { count: 1, reason: null });
+    // Consumed exactly once.
+    assert.equal(counter.cut("s", "r").count, null);
+    assert.equal(counter.activeCount, 0);
+  });
+
+  it("at the cut, says why there is no count when nothing was answered", () => {
+    const counter = createModelCallCounter();
+    counter.begin("s");
+    const none = counter.cut("s", "r");
+    assert.equal(none.count, null);
+    assert.match(none.reason, /before the cut/);
+    counter.begin("s");
+    counter.observeStarted({ runId: "r", callId: "a", sessionKey: "s" });
+    const inFlight = counter.cut("s", "r");
+    assert.equal(inFlight.count, null);
+    assert.match(inFlight.reason, /no model call was answered/);
+    counter.begin("s");
+    counter.markUncertain("s", "a subagent sampled elsewhere");
+    assert.deepEqual(counter.cut("s", "r"), {
+      count: null, reason: "a subagent sampled elsewhere" });
   });
 
   it("keeps concurrent host runs separate by run and session identity", () => {
