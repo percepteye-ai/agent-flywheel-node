@@ -371,6 +371,51 @@ describe("flywheel().serve(): training rollouts through the one rollout lane", (
     }
   });
 
+  it("reports no verdict for a task whose function merely returned", async () => {
+    // RETURNING IS NOT PASSING. `success` started at `true`, so this report
+    // said `success: true` with no check recorded, and a reward that reads
+    // the agent's verdict passed every task that came back. The Python
+    // runner sends no `success` for a returned answer (`_coerce_output`).
+    const cp = await fakeControlPlane({
+      rollouts: [rollout("r3", "x"), rollout("r4", "x")],
+    });
+    try {
+      const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
+      const answers = ["Closed.", { text: "Closed." }];
+      await fw.serve(async () => answers.shift(), { maxRollouts: 2 });
+      assert.equal(cp.seen.reports.length, 2);
+      for (const report of cp.seen.reports) {
+        assert.equal(report.final_text, "Closed.");
+        assert.equal("success" in report, false, "no verdict was stated");
+      }
+      assert.equal(cp.seen.abandons.length, 0);
+      await fw.close();
+    } finally {
+      await cp.close();
+    }
+  });
+
+  it("reports the verdict the agent states, passed or failed", async () => {
+    const cp = await fakeControlPlane({
+      rollouts: [rollout("r5", "x"), rollout("r6", "x"), rollout("r7", "x")],
+    });
+    try {
+      const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
+      // Only a boolean is a verdict: "yes" is not one, and is never coerced.
+      const answers = [
+        { text: "Done.", success: true }, { text: "Could not.", success: false },
+        { text: "Maybe.", success: "yes" },
+      ];
+      await fw.serve(async () => answers.shift(), { maxRollouts: 3 });
+      const stated = Object.fromEntries(
+        cp.seen.reports.map((r) => [r.final_text, r.success]));
+      assert.deepEqual(stated, { "Done.": true, "Could not.": false, "Maybe.": undefined });
+      await fw.close();
+    } finally {
+      await cp.close();
+    }
+  });
+
   it("reports an agent that threw as a failed attempt, never hands it back", async () => {
     const cp = await fakeControlPlane({ rollouts: [rollout("r2", "x")] });
     try {

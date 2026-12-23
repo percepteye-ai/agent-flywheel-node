@@ -240,7 +240,16 @@ export function flywheel(options = {}, env = process.env) {
     controllers.set(sessionKey, controller);
     const input = rollout.turnInput;
     let messages = [{ role: "user", content: input }];
-    let success = true;
+    // WHAT THE AGENT SAID OF ITS OWN TASK, and nothing else: `true` or `false`
+    // when its result states one (`{ text, success }`), `false` when it threw,
+    // otherwise no verdict. RETURNING IS NOT PASSING. This started at `true`,
+    // so a function that merely came back was reported `success: true`, and a
+    // reward that reads the agent's verdict passed every such task. The
+    // Python runner reports a returned task with no `success` at all
+    // (`runner.py _coerce_output`); this is that rule. `outcome.json` and the
+    // recorded checks still supply a verdict the result did not state
+    // (`rollout.js onAgentEnd`).
+    let success;
     try {
       const model = await resolveModel(ctx);
       // The GATEWAY is watched, whatever the agent was handed: a call that
@@ -253,7 +262,9 @@ export function flywheel(options = {}, env = process.env) {
         });
         const result = await turnScope.run(turn, () => agentFn(turn));
         const answer = text(result);
-        if (result && typeof result === "object" && result.success === false) success = false;
+        if (result && typeof result === "object" && typeof result.success === "boolean") {
+          success = result.success;
+        }
         messages = [...messages, { role: "assistant", content: answer }];
       } finally {
         watched();
@@ -493,8 +504,11 @@ export function flywheel(options = {}, env = process.env) {
     /**
      * Training: claim the tasks the control plane sends, run each through
      * `fn(t)` (`t.input` is the task; call `t.model`, the checkpoint being
-     * trained), and report what happened. Resolves when `maxRollouts` have
-     * finished, when `signal` aborts, or when `close()` is called.
+     * trained), and report what happened. A task is reported passed or
+     * failed only when `fn` says so (`{ text, success }`, `outcome.json`) or
+     * throws; one that just returns carries no verdict. Resolves when
+     * `maxRollouts` have finished, when `signal` aborts, or when `close()` is
+     * called.
      *
      * Refuses at once, saying why, when this process cannot drive: not in
      * training mode, no key, or the control plane refused this worker.

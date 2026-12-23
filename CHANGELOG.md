@@ -5,6 +5,19 @@ version number in the same release as the Python SDK, `agent-flywheel`, whose
 CHANGELOG.md is the full history; this file records the Node SDK's own entries
 from here on.
 
+## Unreleased
+
+### Fixed
+
+- **`fw.serve(fn)` no longer reports a task as passed because `fn`
+  returned.** A rollout's `success` started at `true`, so every task whose
+  function came back was reported `success: true`, with no check recorded,
+  and a reward that reads the agent's own verdict passed all of them. It is
+  now what the Python SDK has always sent: `success` only when the function
+  states one (`{ text, success }`) or `outcome.json` does, `false` when it
+  throws, and otherwise no verdict. Node only. An agent that relied on the
+  old default must now say `success: true` itself.
+
 ## 0.6.6
 
 Both SDKs, same changes.
