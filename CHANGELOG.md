@@ -5,7 +5,11 @@ version number in the same release as the Python SDK, `agent-flywheel`, whose
 CHANGELOG.md is the full history; this file records the Node SDK's own entries
 from here on.
 
-## Unreleased
+## 0.6.7
+
+The Node SDK only: two fixes that bring `fw.serve(fn)` to what the Python SDK
+already reports. The Python SDK ships the same number with no change of its
+own.
 
 ### Fixed
 
@@ -15,16 +19,16 @@ from here on.
   and a reward that reads the agent's own verdict passed all of them. It is
   now what the Python SDK has always sent: `success` only when the function
   states one (`{ text, success }`) or `outcome.json` does, `false` when it
-  throws, and otherwise no verdict. Node only. An agent that relied on the
-  old default must now say `success: true` itself.
+  throws, and otherwise no verdict. An agent that relied on the old default
+  must now say `success: true` itself. (af9f45d)
 - **A function that throws in `fw.serve(fn)` is reported `entrypoint_error`.**
   It was reported with `success: false` alone, which reads as a task the
   policy failed and trains as one. It now carries what the Python SDK sends
   for an entrypoint that raised: `success: false` and the exclusion
   `entrypoint_error` with the error as `Name: message`, so a crash in the
   agent's code is held out of training. `success` is false whatever
-  `outcome.json` says. Node only. To report a task the model failed, return
-  `{ text, success: false }`; the OpenClaw lane is unchanged.
+  `outcome.json` says. To report a task the model failed, return
+  `{ text, success: false }`; the OpenClaw lane is unchanged. (84715de)
 
 ## 0.6.6
 
