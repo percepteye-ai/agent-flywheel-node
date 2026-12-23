@@ -115,7 +115,9 @@ export interface FlywheelTurn {
  * What an agent function returns: the answer, or the answer and its own
  * verdict on the task. In a rollout `success` is reported only when stated:
  * an answer alone says nothing about whether the task was done, and is
- * reported with no verdict (a function that throws is reported failed).
+ * reported with no verdict. A function that throws is reported failed and
+ * `entrypoint_error`, which is held out of training: return
+ * `{ text, success: false }` for a task the model failed.
  */
 export type AgentResult = string | { text: string; success?: boolean };
 

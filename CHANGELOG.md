@@ -17,6 +17,14 @@ from here on.
   states one (`{ text, success }`) or `outcome.json` does, `false` when it
   throws, and otherwise no verdict. Node only. An agent that relied on the
   old default must now say `success: true` itself.
+- **A function that throws in `fw.serve(fn)` is reported `entrypoint_error`.**
+  It was reported with `success: false` alone, which reads as a task the
+  policy failed and trains as one. It now carries what the Python SDK sends
+  for an entrypoint that raised: `success: false` and the exclusion
+  `entrypoint_error` with the error as `Name: message`, so a crash in the
+  agent's code is held out of training. `success` is false whatever
+  `outcome.json` says. Node only. To report a task the model failed, return
+  `{ text, success: false }`; the OpenClaw lane is unchanged.
 
 ## 0.6.6
 

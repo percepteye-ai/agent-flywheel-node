@@ -410,19 +410,49 @@ describe("flywheel().serve(): training rollouts through the one rollout lane", (
       const stated = Object.fromEntries(
         cp.seen.reports.map((r) => [r.final_text, r.success]));
       assert.deepEqual(stated, { "Done.": true, "Could not.": false, "Maybe.": undefined });
+      // A failure the agent STATED is a real attempt the policy failed: it
+      // trains, so it carries no exclusion. Only a throw does.
+      assert.ok(cp.seen.reports.every((r) => !("exclusion" in r)));
       await fw.close();
     } finally {
       await cp.close();
     }
   });
 
-  it("reports an agent that threw as a failed attempt, never hands it back", async () => {
-    const cp = await fakeControlPlane({ rollouts: [rollout("r2", "x")] });
+  it("reports an agent that threw as entrypoint_error, never hands it back", async () => {
+    // AS THE PYTHON RUNNER REPORTS AN ENTRYPOINT THAT RAISED: failed, and
+    // excluded `entrypoint_error` with the error as `Name: message`. It was
+    // `success: false` alone, which reads as a task the policy failed and
+    // trains as one; a crash in the agent's code says nothing about the
+    // policy. The calls answered before the throw are still counted.
+    const cp = await fakeControlPlane({
+      rollouts: [rollout("r2", "x"), rollout("r8", "x"), rollout("r9", "x")],
+    });
     try {
       const fw = flywheel({ agentId: "a", logger: quiet }, trainingEnv(cp.base));
-      await fw.serve(async () => { throw new Error("agent bug"); }, { maxRollouts: 1 });
-      assert.equal(cp.seen.reports.length, 1);
-      assert.equal(cp.seen.reports[0].success, false);
+      const agents = {
+        r2: async (t) => {
+          await fetch(`${t.model.baseURL}/chat/completions`, {
+            method: "POST", body: "{}", headers: { authorization: `Bearer ${t.model.apiKey}` },
+          });
+          throw new Error("agent bug");
+        },
+        r8: async () => { throw new TypeError("x is not a function"); },
+        // Anything can be thrown; it is still said, never a second throw.
+        r9: async () => { throw "just a string"; }, // eslint-disable-line no-throw-literal
+      };
+      await fw.serve((t) => agents[t.rolloutId](t), { maxRollouts: 3 });
+      assert.equal(cp.seen.reports.length, 3);
+      const by = Object.fromEntries(cp.seen.reports.map((r) => [r.id, r]));
+      for (const [id, detail] of [
+        ["r2", "Error: agent bug"], ["r8", "TypeError: x is not a function"],
+        ["r9", "Error: just a string"],
+      ]) {
+        assert.equal(by[id].success, false);
+        assert.equal(by[id].final_text, "");
+        assert.deepEqual(by[id].exclusion, { reason: "entrypoint_error", detail });
+      }
+      assert.equal(by.r2.llm_call_count, 1, "the call answered before the throw");
       assert.equal(cp.seen.abandons.length, 0);
     } finally {
       await cp.close();

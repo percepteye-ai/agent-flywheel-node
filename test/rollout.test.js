@@ -833,6 +833,9 @@ describe("the claim / deliver / report loop", () => {
     // reports an agent that raised -- never true and never no verdict; and
     // never `[]` for calls.
     assert.equal(tx.calls.report[0][1].success, false);
+    // The host does not say the agent's function threw (only the framework
+    // lane does, with `thrown`), so nothing here excludes it.
+    assert.equal(tx.calls.report[0][1].exclusion, undefined);
   });
 
   // THE AGENT'S OWN GRADE. The Python runner reads
@@ -887,6 +890,16 @@ describe("the claim / deliver / report loop", () => {
       { success: false, reward: 0 }, { event: { success: true } });
     assert.equal(output.success, true);
     assert.equal(output.reward, 0);
+  });
+
+  it("reports a function that threw as failed and entrypoint_error, whatever the file says", async () => {
+    // The framework lane's `thrown`. The Python runner reads no file for an
+    // entrypoint that raised: it is `success: false`, and excluded.
+    const { output } = await driven(
+      { success: true }, { event: { success: false, thrown: "TypeError: boom" } });
+    assert.equal(output.success, false);
+    assert.deepEqual(output.exclusion, { reason: "entrypoint_error", detail: "TypeError: boom" });
+    assert.deepEqual(rolloutOutputToWire(output).exclusion, output.exclusion);
   });
 
   it("ignores a malformed grade and never coerces one", async () => {

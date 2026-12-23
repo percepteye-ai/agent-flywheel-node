@@ -1210,6 +1210,14 @@ export function createRolloutDriver({
       );
     }
 
+    // THE AGENT'S FUNCTION THREW. Only the framework lane says so (`thrown`,
+    // the error as `Name: message`): there this package called the function
+    // itself and caught it. Reported as the Python runner reports an
+    // entrypoint that raised (`runner.py`): `success: false` whatever a file
+    // says, and excluded `entrypoint_error`, so a crash in the agent's code
+    // is never trained as a task the policy failed. A host's own
+    // `success: false` carries no `thrown` and is reported as before.
+    const thrown = typeof event?.thrown === "string" ? event.thrown : null;
     const finalText = lastAssistantText(event?.messages);
     let modelCallMeasurement;
     try {
@@ -1283,9 +1291,11 @@ export function createRolloutDriver({
         // own verdict; otherwise a run the host says FAILED is reported as
         // `success: false` -- as the Python runner reports an agent that
         // raised -- never as no verdict at all.
-        success: event?.success === true
+        success: thrown !== null ? false : event?.success === true
           ? true
           : (stated.success ?? (event?.success === false ? false : undefined)),
+        ...(thrown === null
+          ? {} : { exclusion: { reason: "entrypoint_error", detail: thrown } }),
         // Counted from the host's provider-call lifecycle and reconciled by
         // run/call ids. Never copied from the control plane's gateway.
         llmCallCount: modelCallMeasurement.count ?? undefined,

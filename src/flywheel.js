@@ -99,6 +99,23 @@ const text = (value) => {
 };
 
 /**
+ * What an agent's function threw, as the Python runner writes an entrypoint
+ * that raised (`f"{type(exc).__name__}: {exc}"`): `Name: message`. Bounded as
+ * every exclusion detail this package sends is (`outbox.js`), and never
+ * itself a throw: anything can be thrown, a value with no usable string too.
+ */
+const thrownAs = (err) => {
+  let said;
+  try {
+    said = err instanceof Error
+      ? `${err.name || "Error"}: ${err.message}` : `Error: ${String(err)}`;
+  } catch {
+    said = "Error: the agent threw a value that cannot be shown";
+  }
+  return said.slice(0, 4000);
+};
+
+/**
  * Build the in-process host and register the plugin's lanes on it.
  *
  * @param {object} [options] the plugin's own settings, by the same names
@@ -250,6 +267,9 @@ export function flywheel(options = {}, env = process.env) {
     // recorded checks still supply a verdict the result did not state
     // (`rollout.js onAgentEnd`).
     let success;
+    // WHAT IT THREW, when it threw: a stated `success: false` and a function
+    // that threw are different facts, and only this tells them apart.
+    let thrown = null;
     try {
       const model = await resolveModel(ctx);
       // The GATEWAY is watched, whatever the agent was handed: a call that
@@ -271,8 +291,14 @@ export function flywheel(options = {}, env = process.env) {
       }
     } catch (err) {
       // The agent ran and failed: a real attempt, REPORTED, as every lane
-      // reports it -- never handed back as if it had not run.
+      // reports it -- never handed back as if it had not run. And reported as
+      // WHAT IT IS, a function that threw: `entrypoint_error`, the Python
+      // runner's report of an entrypoint that raised. A throw is the agent's
+      // code failing, not the policy answering badly, so the rollout is held
+      // out of training. It was reported with `success: false` alone, which
+      // reads as a task the policy failed and trains as one.
       success = false;
+      thrown = thrownAs(err);
       try {
         logger?.warn?.(`[${PLUGIN_ID}] rollout ${rolloutId}: the agent threw: ${err?.message ?? err}`);
       } catch { /* telemetry */ }
@@ -285,7 +311,8 @@ export function flywheel(options = {}, env = process.env) {
     // the result was even spooled. `onAgentEnd` writes it to the outbox before
     // the first send and settles it on the answer.
     try {
-      await handle?.rollouts?.onAgentEnd?.({ runId, messages, success }, ctx);
+      await handle?.rollouts?.onAgentEnd?.(
+        { runId, messages, success, ...(thrown === null ? {} : { thrown }) }, ctx);
     } catch (err) {
       try { logger?.warn?.(`[${PLUGIN_ID}] rollout ${rolloutId}: ${err?.message ?? err}`); } catch { /* */ }
     }
@@ -505,8 +532,9 @@ export function flywheel(options = {}, env = process.env) {
      * Training: claim the tasks the control plane sends, run each through
      * `fn(t)` (`t.input` is the task; call `t.model`, the checkpoint being
      * trained), and report what happened. A task is reported passed or
-     * failed only when `fn` says so (`{ text, success }`, `outcome.json`) or
-     * throws; one that just returns carries no verdict. Resolves when
+     * failed only when `fn` says so (`{ text, success }`, `outcome.json`);
+     * one that just returns carries no verdict, and one that throws is
+     * reported `entrypoint_error`, which no training uses. Resolves when
      * `maxRollouts` have finished, when `signal` aborts, or when `close()` is
      * called.
      *
